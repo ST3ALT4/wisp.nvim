@@ -1,0 +1,133 @@
+*wisp.txt*    Neovim >= 0.12 client plugin for wisp (--ide-socket)
+
+==============================================================================
+CONTENTS                                                       *wisp-contents*
+
+  1. Overview ................................................. |wisp.nvim|
+  2. Setup (vim.pack) ......................................... |wisp-setup|
+  3. Commands ................................................. |wisp-commands|
+  4. Sidebar & Modal Keymaps .................................. |wisp-ui|
+  5. Configuration ............................................ |wisp-config|
+  6. IDE RPC Protocol ......................................... |wisp-rpc|
+
+==============================================================================
+1. OVERVIEW                                                        *wisp.nvim*
+
+`wisp.nvim` connects Neovim >= 0.12.7 to `wisp` over its Unix Domain Socket
+NDJSON bridge (`--ide-socket`), providing:
+- A docked agent sidebar (`wisp://chat` + multi-line `wisp://prompt`) with
+  live spinner status, collapsible thinking blocks, and tool/edit cards.
+- Floating hunk-level diff review (`propose_diff`) and command approval
+  (`request_approval`) modals.
+- Live buffer, cursor, visual selection, diagnostic, and `vim.lsp` query
+  routing without spawning duplicate LSP servers.
+
+Run `:checkhealth wisp` to inspect Neovim version, `wisp_bin`, socket path,
+and attached LSP clients.
+
+==============================================================================
+2. SETUP (vim.pack)                                               *wisp-setup*
+
+Install with Neovim's built-in `vim.pack.add()` in `init.lua`: >lua
+
+  vim.pack.add({
+    "https://github.com/ST3ALT4/wisp.nvim",
+    -- Or local git repository:
+    -- "file:///home/ani/projects/wisp.nvim",
+  })
+
+  -- Optional: setup() is not required for commands to work.
+  require("wisp").setup({
+    wisp_bin = "wisp",
+  })
+<
+
+Alternatively, set `vim.g.wisp = { wisp_bin = "wisp" }` before plugins load.
+
+==============================================================================
+3. COMMANDS                                                    *wisp-commands*
+
+                                                                 *:WispToggle*
+:[range]WispToggle      Toggle the docked `wisp` sidebar. When invoked from
+                        Visual mode, attaches the selected lines as context.
+
+                                                                    *:WispRun*
+:[range]WispRun [prompt]
+                        Run `wisp run --ide-socket <sock>` and stream events
+                        into the agent sidebar. Prompts with `vim.ui.input`
+                        when `[prompt]` is omitted.
+
+                                                                    *:WispAsk*
+:[range]WispAsk [prompt]
+                        Run a fast single-turn `wisp ask`.
+
+                                                                 *:WispDoctor*
+:WispDoctor             Run `wisp --color never doctor` in the sidebar.
+
+                                                                   *:WispStop*
+:WispStop               Terminate the currently running `wisp` process.
+
+                                                                  *:WispClear*
+:WispClear              Clear the `wisp://chat` transcript buffer.
+
+                                                                 *:WispSocket*
+:WispSocket             Ensure the IDE Unix socket is listening and print it.
+
+==============================================================================
+4. SIDEBAR & MODAL KEYMAPS                                           *wisp-ui*
+
+Inside `wisp://chat`:
+  `i` / `a`             Focus the `wisp://prompt` input box in Insert mode.
+  `zt`                  Collapse or expand the thinking block near the cursor.
+  `]]` / `[[`           Jump to next / previous turn header.
+  `gf`                  Open file path under cursor in the code window.
+  `<C-c>`               Stop the active `wisp` run.
+  `q`                   Hide the `wisp` sidebar (keeps history).
+
+Inside `wisp://prompt`:
+  `<CR>` (Normal)       Submit prompt to `wisp`.
+  `<C-s>` / `<M-CR>`    Submit prompt from Insert mode (`<CR>` inserts newline).
+  `<Tab>` (Normal)      Toggle prompt mode between `run` and `ask`.
+  `<C-c>`               Stop the active `wisp` run.
+  `q`                   Hide the `wisp` sidebar.
+
+Inside floating diff / approval modals:
+  `a` / `y` / `<CR>`    Apply diff hunks or approve command.
+  `d` / `n` / `q` / `<Esc>`
+                        Deny proposal or approval request.
+
+==============================================================================
+5. CONFIGURATION                                                 *wisp-config*
+
+Defaults passed to `require("wisp").setup(opts)` or `vim.g.wisp`: >lua
+
+  {
+    wisp_bin = "wisp",
+    socket_path = nil,          -- defaults to $XDG_RUNTIME_DIR/wisp-nvim-<pid>.sock
+    auto_approve = false,       -- pass --auto-approve and skip modals
+    auto_start_server = true,   -- start UDS bridge on setup()
+    lsp_timeout_ms = 3000,
+    on_diff_proposal = nil,     -- optional override: fun(file, hunks, auto_approve): boolean
+    on_approval = nil,          -- optional override: fun(kind, summary, detail): boolean
+    ui = {
+      width = nil,              -- sidebar columns (auto ~42% clamped to 44..84)
+      prompt_height = 4,        -- rows for prompt split
+      show_thinking = true,
+      collapse_thinking = false,
+      default_mode = "run",     -- "run" | "ask"
+    },
+  }
+<
+
+==============================================================================
+6. IDE RPC PROTOCOL                                                 *wisp-rpc*
+
+NDJSON methods served over `--ide-socket`:
+- `handshake`
+- `fetch_snapshot`
+- `lsp_query` (`diagnostics`, `definition`, `references`, `hover`, `symbols`)
+- `propose_diff`
+- `request_approval`
+- `reload_buffers`
+
+vim:tw=78:ts=8:ft=help:norl:
