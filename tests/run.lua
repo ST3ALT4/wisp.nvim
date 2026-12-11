@@ -365,6 +365,40 @@ local function run_tests()
   assert(snap.ok, "fetch_snapshot from the panel ok")
   assert(snap.result.active_file ~= vim.NIL and not tostring(snap.result.active_file):match("^wisp://"), "snapshot keeps the code file")
 
+  -- 10b. Sidebar on the right by default, compact winbar, soft file chip.
+  local chat_w, prompt_w = panel.chat_win(), panel.prompt_win()
+  local chat_pos, prompt_pos = vim.api.nvim_win_get_position(chat_w), vim.api.nvim_win_get_position(prompt_w)
+  assert(chat_pos[2] > 0, "sidebar is on the right")
+  assert_eq(prompt_pos[2], chat_pos[2], "prompt sits in the sidebar column")
+  assert(prompt_pos[1] > chat_pos[1], "prompt below the transcript")
+  assert_eq(vim.api.nvim_win_get_width(chat_w), panel.panel_size(), "sidebar width")
+  assert_contains(vim.wo[prompt_w].winbar, "⏎ send · @ · / · q", "narrow prompt winbar")
+  assert_contains(require("wisp.prompt").chips_label(), "⌁ ", "soft file chip attached on focus")
+
+  -- 10c. Bottom position still works.
+  panel.close()
+  wisp.config.ui.position = "bottom"
+  panel.open()
+  assert_eq(vim.api.nvim_win_get_width(panel.chat_win()), vim.o.columns, "bottom panel spans the width")
+  panel.close()
+  wisp.config.ui.position = "right"
+
+  -- 10d. Quick ask at the cursor: answer goes to the panel, cursor stays in the code.
+  vim.cmd.edit(vim.fn.fnameescape(sample_file))
+  local code_win = vim.api.nvim_get_current_win()
+  vim.cmd("Wisp ask")
+  local ask = require("wisp.ask")
+  assert(ask.is_open(), "ask float opens")
+  vim.cmd("stopinsert")
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "what does b do" })
+  vim.api.nvim_feedkeys(vim.keycode("<CR>"), "mx", false)
+  assert(not ask.is_open(), "ask float closes on send")
+  assert_eq(vim.api.nvim_get_current_win(), code_win, "focus back in the code window")
+  wait_idle("ask run finished")
+  assert_contains(last_args(), "what does b do", "ask prompt sent")
+  assert_contains(last_args(), "sample.lua", "ask carries the current file")
+  assert(panel.is_open(), "answer shown in the panel")
+
   -- 11. Health check runs.
   vim.cmd("checkhealth wisp")
 

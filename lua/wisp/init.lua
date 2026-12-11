@@ -1,4 +1,4 @@
---- wisp.nvim: a chat with the `wisp` coding agent in a bottom panel, with inline review of its
+--- wisp.nvim: a chat with the `wisp` coding agent in a sidebar panel, with inline review of its
 --- edits. See `:help wisp`.
 local M = {}
 
@@ -32,6 +32,10 @@ function M.setup(opts)
   if key then
     vim.keymap.set({ "n", "x" }, key, ":Wisp<CR>", { silent = true, desc = "wisp: toggle panel" })
   end
+  local ask = M.config.keys and M.config.keys.ask
+  if ask then
+    vim.keymap.set({ "n", "x" }, ask, ":Wisp ask<CR>", { silent = true, desc = "wisp: ask at the cursor" })
+  end
   if M.config.auto_start_server then
     require("wisp.bridge").ensure_server()
   end
@@ -56,6 +60,12 @@ end
 
 function M.close()
   require("wisp.panel").close()
+end
+
+--- Quick question in a float at the cursor; the answer streams into the panel.
+function M.ask()
+  init()
+  require("wisp.ask").open()
 end
 
 --- Send a prompt as the next turn of the chat.

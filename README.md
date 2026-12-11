@@ -1,19 +1,21 @@
 # wisp.nvim
 
-A chat with [`wisp`](../wisp) in a panel along the bottom of Neovim (`>= 0.12`).
+[`wisp`](../wisp) as an assistant beside your code in Neovim (`>= 0.12`): a chat sidebar, quick questions at the cursor, and edits reviewed in the real buffer. For long hands-off agent runs, use wisp's own terminal UI.
 
 ```
-┌ code ──────────────────────────────────────────────────────┐
-│ fn parse() { ... }          (edits are reviewed right here) │
-├ wisp ● done        main 35b-a3b · assistant 9b (worker) ───┤
-│ › fix the off-by-one in parse()                             │
-│   ▸ 3 tools · edited parse.rs · assistant ×1 ✓   (za)       │
-│ Fixed it: the loop ran one past the end …                   │
-├─────────────────────────────────────────────────────────────┤
-│ ❯ @src/lib.rs why does…           ctx: parse.rs:10-20       │
-└─────────────────────────────────────────────────────────────┘
+┌ code ─────────────────────────────┬ wisp ✓ done   35b-a3b +asst ─┐
+│ fn parse() {                      │ › fix the off-by-one         │
+│   for i in 0..=n {   ┌ ask wisp ─┐│   ▸ 3 tools · edited (za)    │
+│                      │ why <=?   ││ Fixed it: the loop ran one   │
+│                      └ parse.rs ─┘│ past the end …               │
+│ (edits are reviewed right here)   ├──────────────────────────────┤
+│                                   │ ❯ ctx: ⌁ parse.rs:42  ⏎ send │
+└───────────────────────────────────┴──────────────────────────────┘
 ```
 
+- **Sidebar, not a takeover.** The chat sits on the right and your code keeps its full height. `ui.position = "left"` or `"bottom"` if you prefer.
+- **Ask at the cursor.** `:Wisp ask` (or `keys.ask`, also in visual mode) opens a one-line box under the cursor; the answer streams into the sidebar and your cursor never leaves the code.
+- **Context comes along.** Focusing the prompt attaches the current file as a soft chip (`⌁ parse.rs:42`); `:'<,'>Wisp` attaches a selection. `<M-x>` drops them.
 - **One continuing chat.** Follow-ups see earlier turns. `/new` starts over.
 - **Quiet transcript.** Each turn is your prompt, one folded line of what the agent did (`za` for details), and the answer.
 - **Inline review.** Edits appear in the real buffer; `ga` accepts a hunk, `gr` rejects it, `]c`/`[c` move.
@@ -25,7 +27,10 @@ A chat with [`wisp`](../wisp) in a panel along the bottom of Neovim (`>= 0.12`).
 
 ```lua
 vim.pack.add({ "https://github.com/ST3ALT4/wisp.nvim" })
-require("wisp").setup({ keys = { toggle = "<leader>aa" } })
+require("wisp").setup({
+  keys = { toggle = "<leader>aa", ask = "<leader>ak" },
+  -- ui = { position = "right", width = 0.38 },
+})
 ```
 
 Then `:checkhealth wisp`, and `:help wisp`.
@@ -34,7 +39,8 @@ Then `:checkhealth wisp`, and `:help wisp`.
 
 | | |
 |---|---|
-| `:Wisp` | toggle the panel |
+| `:Wisp` | toggle the sidebar |
+| `:Wisp ask` · `:'<,'>Wisp ask` | quick question at the cursor |
 | `:Wisp fix the tests` | send a prompt |
 | `:'<,'>Wisp` | attach the selection |
 | `:Wisp model [main\|assistant] [model\|-]` | switch a role's model |

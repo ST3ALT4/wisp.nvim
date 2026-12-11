@@ -24,7 +24,11 @@ M.defaults = {
     works_as = nil,
   },
   ui = {
-    --- Panel height: a fraction of the screen (< 1) or rows.
+    --- Where the panel lives: "right" | "left" (sidebar) | "bottom".
+    position = "right",
+    --- Sidebar width: a fraction of the screen (< 1) or columns.
+    width = 0.38,
+    --- Bottom panel height: a fraction of the screen (< 1) or rows.
     height = 0.35,
     --- Rows for the prompt under the transcript.
     prompt_height = 3,
@@ -33,6 +37,10 @@ M.defaults = {
     --- Keep the model's thinking (inside the activity fold).
     show_thinking = true,
   },
+  context = {
+    --- Attach the code window's file (a soft chip) whenever the prompt is focused.
+    auto_attach = true,
+  },
   review = {
     --- Review edits inline in the real buffer (`ga`/`gr` per hunk). false = per-file prompt.
     inline = true,
@@ -40,6 +48,8 @@ M.defaults = {
   keys = {
     --- Optional global mapping that toggles the panel, e.g. "<leader>aa".
     toggle = nil,
+    --- Optional global mapping (normal + visual) for a quick question at the cursor, e.g. "<leader>ak".
+    ask = nil,
   },
   --- Optional override: fun(file, hunks, auto_approve): boolean
   on_diff_proposal = nil,

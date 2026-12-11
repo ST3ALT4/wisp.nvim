@@ -8,6 +8,7 @@ local state = {
   hist_idx = nil, -- position while browsing history
   draft = nil, -- text being written before browsing history
   chips = {}, -- { label = "lib.rs:10-20", mention = "@src/lib.rs:10-20" }
+  auto_chip = nil, -- soft chip for the code window's file: { label, mention, path }
   files = nil, -- cached file list for @ completion
   files_at = 0,
 }
@@ -37,23 +38,59 @@ function M.add_selection(buf, l1, l2)
   end
   local label = string.format("%s:%d-%d", vim.fn.fnamemodify(path, ":t"), l1, l2)
   state.chips[#state.chips + 1] = { label = label, mention = string.format("@%s:%d-%d", path, l1, l2) }
+  if state.auto_chip and state.auto_chip.path == path then
+    state.auto_chip = nil
+  end
   require("wisp.panel").refresh()
 end
 
---- Drop all context chips.
+--- Drop all context chips (the soft file chip comes back the next time the prompt is focused).
 function M.clear_chips()
   state.chips = {}
+  state.auto_chip = nil
+  require("wisp.panel").refresh()
+end
+
+--- Point the soft chip at the code window's file and cursor line (`context.auto_attach`).
+function M.refresh_auto_chip()
+  state.auto_chip = nil
+  if not require("wisp.config").options.context.auto_attach then
+    return
+  end
+  local buf, win = require("wisp.panel").code_target()
+  local name = vim.api.nvim_buf_get_name(buf)
+  if name:match("^wisp://") or vim.bo[buf].buftype ~= "" then
+    return
+  end
+  local path = rel_path(buf)
+  if not path then
+    return
+  end
+  for _, c in ipairs(state.chips) do
+    if c.mention:find("@" .. path, 1, true) == 1 then
+      return -- a selection of this file is already attached
+    end
+  end
+  local line = vim.api.nvim_win_get_cursor(win)[1]
+  state.auto_chip = {
+    label = string.format("%s:%d", vim.fn.fnamemodify(path, ":t"), line),
+    mention = "@" .. path,
+    path = path,
+  }
   require("wisp.panel").refresh()
 end
 
 --- Winbar text for the chips.
 function M.chips_label()
-  if #state.chips == 0 then
-    return ""
-  end
   local labels = {}
+  if state.auto_chip then
+    labels[1] = "⌁ " .. state.auto_chip.label
+  end
   for _, c in ipairs(state.chips) do
     labels[#labels + 1] = c.label
+  end
+  if #labels == 0 then
+    return ""
   end
   return "ctx: " .. table.concat(labels, " · ") .. "  "
 end
@@ -73,6 +110,10 @@ local function expand(text)
   local code_buf = require("wisp.panel").code_target()
   local path = rel_path(code_buf)
   local extra = {}
+  local auto = state.auto_chip
+  if auto and not text:find("@buffer", 1, true) and not text:find("@" .. auto.path, 1, true) then
+    extra[#extra + 1] = auto.mention
+  end
   text = text:gsub("@buffer", function()
     return path and ("@" .. path) or "the current buffer"
   end)
@@ -148,8 +189,9 @@ function M.command_items(typed)
   return items
 end
 
-local function complete_now()
-  local buf = state.buf
+--- `@` / `/` completion for a prompt-like buffer (the panel prompt or the ask float).
+---@param buf integer
+function M.complete_now(buf)
   if vim.api.nvim_get_current_buf() ~= buf then
     return
   end
@@ -228,6 +270,7 @@ function M.send(text)
   local label = M.chips_label():gsub("^ctx: ", ""):gsub("%s+$", "")
   local prompt = expand(text)
   state.chips = {}
+  state.auto_chip = nil
   require("wisp.job").send(prompt, text, label)
   require("wisp.panel").refresh()
 end
@@ -286,7 +329,9 @@ function M.buf()
 
   vim.api.nvim_create_autocmd("TextChangedI", {
     buffer = buf,
-    callback = complete_now,
+    callback = function()
+      M.complete_now(buf)
+    end,
   })
   return buf
 end

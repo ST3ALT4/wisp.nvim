@@ -36,6 +36,13 @@ end
 ---@type { name: string, desc: string, args?: fun(lead: string, words: string[]): string[], run: fun(args: string[]) }[]
 local COMMANDS = {
   {
+    name = "ask",
+    desc = "quick question at the cursor (answer in the panel)",
+    run = function()
+      require("wisp.ask").open()
+    end,
+  },
+  {
     name = "new",
     desc = "start a new chat",
     run = function()
@@ -192,6 +199,7 @@ function M.dispatch(opts)
     end
     return require("wisp.panel").toggle()
   end
+  prompt.refresh_auto_chip()
   prompt.send(text)
 end
 

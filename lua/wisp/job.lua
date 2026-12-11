@@ -83,9 +83,23 @@ local function short(key)
 end
 
 --- Right side of the panel winbar: who does what, and the last speed.
-function M.winbar_info()
+--- `opts.short`: the main model, `+asst` when an assistant is set, and the speed (narrow sidebars).
+---@param opts? { short?: boolean }
+function M.winbar_info(opts)
   local parts = {}
   local main = M.role_model("main") or chat.loaded.main
+  if opts and opts.short then
+    if main then
+      parts[#parts + 1] = short(main)
+    end
+    if M.role_model("assistant") or chat.loaded.assistant then
+      parts[#parts + 1] = "+asst"
+    end
+    if chat.tok_s then
+      parts[#parts + 1] = string.format("%.0ft/s", chat.tok_s)
+    end
+    return table.concat(parts, " ")
+  end
   if main then
     parts[#parts + 1] = "main " .. short(main)
   end

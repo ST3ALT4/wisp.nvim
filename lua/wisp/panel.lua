@@ -1,4 +1,5 @@
---- The wisp panel along the bottom: transcript on top, prompt below, status in the winbar.
+--- The wisp panel: a sidebar (right/left) or a bottom split. Transcript on top, prompt below,
+--- status in the winbar.
 local M = {}
 
 local uv = vim.uv
@@ -10,7 +11,8 @@ local state = {
   chat_win = nil,
   prompt_win = nil,
   code_win = nil,
-  height = nil, -- remembered after the user resizes
+  size = nil, -- width (sidebar) or height (bottom), remembered after the user resizes
+  size_pos = nil, -- the position `size` was measured for
   status = "ready",
   status_state = "idle", -- idle | running | ok | error
   started = nil,
@@ -50,6 +52,18 @@ define_highlights()
 
 local group = vim.api.nvim_create_augroup("WispPanel", { clear = true })
 vim.api.nvim_create_autocmd("ColorScheme", { group = group, callback = define_highlights })
+local function position()
+  local p = config.options.ui.position
+  if p == "left" or p == "bottom" then
+    return p
+  end
+  return "right"
+end
+
+local function is_side()
+  return position() ~= "bottom"
+end
+
 -- Remember the last ordinary code window: that is what wisp sees and edits.
 vim.api.nvim_create_autocmd({ "WinEnter", "BufEnter" }, {
   group = group,
@@ -61,11 +75,26 @@ vim.api.nvim_create_autocmd({ "WinEnter", "BufEnter" }, {
     end
   end,
 })
+-- Entering the prompt: refresh the soft "current file" chip.
+vim.api.nvim_create_autocmd("WinEnter", {
+  group = group,
+  callback = function()
+    if valid_win(state.prompt_win) and vim.api.nvim_get_current_win() == state.prompt_win then
+      require("wisp.prompt").refresh_auto_chip()
+    end
+  end,
+})
 vim.api.nvim_create_autocmd("WinResized", {
   group = group,
   callback = function()
     if valid_win(state.chat_win) and valid_win(state.prompt_win) then
-      state.height = vim.api.nvim_win_get_height(state.chat_win) + vim.api.nvim_win_get_height(state.prompt_win) + 1
+      if is_side() then
+        state.size = vim.api.nvim_win_get_width(state.chat_win)
+      else
+        state.size = vim.api.nvim_win_get_height(state.chat_win) + vim.api.nvim_win_get_height(state.prompt_win) + 1
+      end
+      state.size_pos = position()
+      M.refresh()
     end
   end,
 })
@@ -94,8 +123,12 @@ end
 function M.show_in_code_window(buf)
   local _, win = M.code_target()
   if not valid_win(win) or win == state.chat_win or win == state.prompt_win then
-    vim.cmd("topleft split")
+    local pos = position()
+    vim.cmd(pos == "right" and "topleft vsplit" or pos == "left" and "botright vsplit" or "topleft split")
     win = vim.api.nvim_get_current_win()
+    if pos ~= "bottom" and valid_win(state.chat_win) then
+      pcall(vim.api.nvim_win_set_width, state.chat_win, M.panel_size())
+    end
   end
   vim.api.nvim_win_set_buf(win, buf)
   vim.api.nvim_set_current_win(win)
@@ -114,18 +147,28 @@ function M.is_open()
   return valid_win(state.chat_win)
 end
 
-local function total_height()
-  if state.height then
-    return state.height
+--- Width (sidebar) or height (bottom) the panel opens with.
+---@return integer
+function M.panel_size()
+  local pos = position()
+  if state.size and state.size_pos == pos then
+    return state.size
   end
-  local h = config.options.ui.height or 0.35
-  if h < 1 then
-    h = math.floor(vim.o.lines * h)
+  if pos == "bottom" then
+    local h = config.options.ui.height or 0.35
+    if h < 1 then
+      h = math.floor(vim.o.lines * h)
+    end
+    return math.max(8, math.min(h, vim.o.lines - 6))
   end
-  return math.max(8, math.min(h, vim.o.lines - 6))
+  local w = config.options.ui.width or 0.38
+  if w < 1 then
+    w = math.floor(vim.o.columns * w)
+  end
+  return math.max(math.min(44, vim.o.columns - 20), math.min(w, vim.o.columns - 40))
 end
 
-local function style_win(win)
+local function style_win(win, fixheight)
   local wo = vim.wo[win]
   wo.number = false
   wo.relativenumber = false
@@ -135,7 +178,8 @@ local function style_win(win)
   wo.spell = false
   wo.wrap = true
   wo.linebreak = true
-  wo.winfixheight = true
+  wo.winfixheight = fixheight
+  wo.winfixwidth = is_side()
   wo.cursorline = false
 end
 
@@ -158,7 +202,16 @@ function M.refresh()
     if state.started then
       elapsed = string.format(" %.0fs", (uv.hrtime() - state.started) / 1e9)
     end
-    local info = require("wisp.job").winbar_info()
+    local job = require("wisp.job")
+    local width = vim.api.nvim_win_get_width(state.chat_win)
+    local left = string.format(" wisp %s %s%s", icon, state.status, elapsed)
+    local info = job.winbar_info()
+    if vim.fn.strdisplaywidth(left .. "  " .. info .. " ") > width then
+      info = job.winbar_info({ short = true })
+      if vim.fn.strdisplaywidth(left .. "  " .. info .. " ") > width then
+        info = ""
+      end
+    end
     vim.wo[state.chat_win].winbar = string.format(
       "%%#WispTitle# wisp %%#%s#%s %s%s%%#WispMuted#%%=%s ",
       hl,
@@ -169,10 +222,19 @@ function M.refresh()
     )
   end
   if valid_win(state.prompt_win) then
+    local width = vim.api.nvim_win_get_width(state.prompt_win)
+    local hints = width >= 90 and "⏎ send · ^J newline · @ files · / commands · q hide" or "⏎ send · @ · / · q"
+    local room = width - vim.fn.strdisplaywidth(hints) - 6
     local chips = require("wisp.prompt").chips_label()
+    if room < 1 then
+      chips = ""
+    elseif vim.fn.strdisplaywidth(chips) > room then
+      chips = vim.fn.strcharpart(chips, 0, math.max(0, room - 1)) .. "…"
+    end
     vim.wo[state.prompt_win].winbar = string.format(
-      "%%#WispTitle# ❯ %%#WispChip#%s%%#WispMuted#%%=⏎ send · ^J newline · @ files · / commands · q hide ",
-      escape(chips)
+      "%%#WispTitle# ❯ %%#WispChip#%s%%#WispMuted#%%=%s ",
+      escape(chips),
+      escape(hints)
     )
   end
 end
@@ -222,17 +284,22 @@ function M.open(opts)
   local from = vim.api.nvim_get_current_win()
   if not valid_win(state.chat_win) then
     local transcript = require("wisp.transcript")
-    vim.cmd(string.format("botright %dsplit", total_height()))
+    local pos = position()
+    local split = ({ right = "botright vertical", left = "topleft vertical", bottom = "botright" })[pos]
+    vim.cmd(string.format("%s %dsplit", split, M.panel_size()))
     state.chat_win = vim.api.nvim_get_current_win()
     vim.api.nvim_win_set_buf(state.chat_win, transcript.buf())
-    style_win(state.chat_win)
+    style_win(state.chat_win, pos == "bottom")
     transcript.setup_window(state.chat_win)
 
     vim.cmd(string.format("belowright %dsplit", math.max(1, config.options.ui.prompt_height or 3)))
     state.prompt_win = vim.api.nvim_get_current_win()
     vim.api.nvim_win_set_buf(state.prompt_win, require("wisp.prompt").buf())
-    style_win(state.prompt_win)
+    style_win(state.prompt_win, true)
     transcript.scroll_to_end()
+  end
+  if opts.focus then
+    require("wisp.prompt").refresh_auto_chip()
   end
   M.refresh()
   if opts.focus then

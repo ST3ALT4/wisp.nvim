@@ -16,7 +16,10 @@ CONTENTS                                                       *wisp-contents*
 ==============================================================================
 1. OVERVIEW                                                        *wisp.nvim*
 
-wisp.nvim is a chat with `wisp` in a panel along the bottom of the editor.
+wisp.nvim puts `wisp` next to your code as an assistant: a chat in a sidebar
+on the right (`ui.position` moves it left or to the bottom), and quick
+questions asked right at the cursor with |:Wisp-ask|. For long hands-off
+agent work, use wisp's own terminal UI.
 
 - One continuing chat: follow-ups see the earlier turns.
 - Each turn shows your prompt, one folded line with what the agent did
@@ -34,16 +37,19 @@ diagnostics, and it asks Neovim's LSP clients for definitions and references.
 
 >lua
   vim.pack.add({ "https://github.com/ST3ALT4/wisp.nvim" })
-  require("wisp").setup({ keys = { toggle = "<leader>aa" } })
+  require("wisp").setup({ keys = { toggle = "<leader>aa", ask = "<leader>ak" } })
 <
 `setup()` is optional; `vim.g.wisp = { ... }` works too.
 
 ==============================================================================
 3. THE PANEL                                                      *wisp-panel*
 
-`:Wisp` (or your toggle key) opens the panel: the transcript on top, the
-prompt below it. The winbar shows the status, the models in use, and the
-last speed. The code window keeps its size and focus rules.
+`:Wisp` (or your toggle key) opens the panel: a sidebar on the right with
+the transcript on top and the prompt below it. `ui.position` = "left" or
+"bottom" moves it; `ui.width` (sidebar) or `ui.height` (bottom) sizes it, and
+a size you set with `<C-w>` is kept until Neovim exits. The winbar shows the
+status, the models in use, and the last speed (shortened when the sidebar is
+narrow). The code window keeps its height and focus rules.
 
 A turn looks like this: >
   › fix the off-by-one in parse()
@@ -82,6 +88,11 @@ Typing `/` at the start completes the commands of |:Wisp|.
 Context chips: `:'<,'>Wisp` attaches the selected lines; the prompt winbar
 shows them (`ctx: parse.rs:10-20`). They go with the next prompt.
 
+When you focus the prompt, the code window's file is attached as a soft chip
+(`ctx: ⌁ parse.rs:42`, the cursor line). It is left out if you already
+attached a selection of that file or wrote `@buffer`. `<M-x>` drops it for
+this prompt. Turn it off with `context.auto_attach = false`.
+
 ==============================================================================
 5. :WISP AND /COMMANDS                                                 *:Wisp*
 
@@ -89,6 +100,13 @@ shows them (`ctx: parse.rs:10-20`). They go with the next prompt.
 :Wisp {prompt}          Send {prompt}.
 :'<,'>Wisp [{prompt}]   Attach the selection; send {prompt} or open the
                         prompt.
+:[range]Wisp ask                                                   *:Wisp-ask*
+                        Ask a quick question in a small box under the
+                        cursor, with the selection (or the current file)
+                        attached. `<CR>` sends, `<C-j>` adds a line, `<Esc>`
+                        `q` `<C-c>` cancel. The answer streams into the
+                        panel and the cursor stays in your code. Map it with
+                        `keys.ask`.
 :Wisp new               Start a new chat (clears the transcript).
 :Wisp stop              Stop the running turn.
 :Wisp model [{role}] [{model}|-]
@@ -168,18 +186,24 @@ Defaults: >lua
     roles = { main = nil, assistant = nil },  -- default models (nil = init.lua)
     assistant = { works_as = nil },           -- "thinker" | "worker" | nil
     ui = {
-      height = 0.35,            -- fraction of the screen, or rows
+      position = "right",       -- "right" | "left" | "bottom"
+      width = 0.38,             -- sidebar: fraction of the screen, or columns
+      height = 0.35,            -- bottom: fraction of the screen, or rows
       prompt_height = 3,
       verbose = false,
       show_thinking = true,
     },
+    context = { auto_attach = true },  -- soft chip for the code window's file
     review = { inline = true },
-    keys = { toggle = nil },    -- e.g. "<leader>aa"
+    keys = {
+      toggle = nil,             -- e.g. "<leader>aa"
+      ask = nil,                -- e.g. "<leader>ak" (normal + visual)
+    },
     on_diff_proposal = nil,     -- fun(file, hunks, auto_approve): boolean
     on_approval = nil,          -- fun(kind, summary, detail): boolean
   })
 <
-Lua API: `require("wisp")` has `toggle()`, `open()`, `close()`, `send(text)`,
+Lua API: `require("wisp")` has `toggle()`, `open()`, `close()`, `ask()`, `send(text)`,
 `stop()`, `new_chat()`, `set_role_model(role, key)`, `set_works_as(w)`,
 `models()`, `config_report()`, `init_lua_path()`, and `status()`.
 
