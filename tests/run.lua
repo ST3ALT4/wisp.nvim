@@ -8,11 +8,9 @@ vim.opt.runtimepath:prepend(root)
 local tmp_dir = vim.fn.tempname()
 vim.fn.mkdir(tmp_dir, "p")
 
-vim.env.XDG_RUNTIME_DIR = tmp_dir
-vim.env.TMUX = nil
-
 local function cleanup()
   pcall(function()
+    require("wisp").stop()
     require("wisp").stop_server()
   end)
   vim.fn.delete(tmp_dir, "rf")
@@ -67,48 +65,73 @@ local function rpc_call(sock_path, id, method, params)
   return resp
 end
 
-
-local function wait_for(fn, msg, ms)
-  assert(vim.wait(ms or 3000, fn, 10), msg or "wait_for timeout")
+local function wait_idle(msg)
+  assert(vim.wait(4000, function()
+    return not require("wisp").status().running
+  end, 20), msg or "run finished")
 end
 
 local function run_tests()
-  -- 1. Commands + help.
+  -- 1. One command, help reachable.
   vim.cmd("runtime plugin/wisp.lua")
-  for _, cmd in ipairs({ "Wisp", "WispSend", "WispSessions", "WispComplete", "WispDoctor" }) do
-    assert_eq(vim.fn.exists(":" .. cmd), 2, "command exists :" .. cmd)
-  end
-  for _, gone in ipairs({ "WispToggle", "WispRun", "WispAsk", "WispClear" }) do
-    assert_eq(vim.fn.exists(":" .. gone), 0, "sidebar command removed :" .. gone)
+  assert_eq(vim.fn.exists(":Wisp"), 2, "command exists :Wisp")
+  for _, old in ipairs({ "WispToggle", "WispRun", "WispAsk", "WispModel", "WispConfig" }) do
+    assert_eq(vim.fn.exists(":" .. old), 0, "old command removed :" .. old)
   end
   vim.cmd("helptags " .. vim.fn.fnameescape(vim.fs.joinpath(root, "doc")))
   assert(#vim.api.nvim_get_runtime_file("doc/wisp.txt", false) == 1, "doc/wisp.txt reachable")
 
-  -- 2. Bridge + lockfile discovery.
-  local project = vim.fs.joinpath(tmp_dir, "proj")
-  vim.fn.mkdir(project, "p")
-  vim.cmd.cd(vim.fn.fnameescape(project))
+  -- 2. Stub wisp: records its args; `run` streams events (session ids s1, s2, ...).
+  local stub_bin = vim.fs.joinpath(tmp_dir, "wisp-stub")
+  vim.fn.writefile({
+    "#!/usr/bin/env bash",
+    'dir="$(dirname "$0")"',
+    'if [[ "$1" == "--version" ]]; then echo "wisp 0.1.0-test"; exit 0; fi',
+    'if [[ "$1" == "--json" && "$2" == "config" ]]; then',
+    [[  printf '{"profile":"eco","init_lua":"/tmp/wisp-test/init.lua","machine":{"physical_cores":4,"total_ram_mib":8192},"models":["coder-3b","coder-14b"],"model_details":[{"key":"coder-3b","roles":["main"]},{"key":"coder-14b","roles":[]}]}\n']],
+    "  exit 0",
+    "fi",
+    'if [[ "$1" == "--color" ]]; then echo "  machine   eco"; exit 0; fi',
+    'if [[ "$1" == "--json" && "$2" == "run" ]]; then',
+    '  echo "$@" > "$dir/last-args"',
+    '  n=$(( $(cat "$dir/count" 2>/dev/null || echo 0) + 1 )); echo $n > "$dir/count"',
+    [=[  if [[ $n == 1 ]]; then echo 'wisp: Lua config not applied, using defaults: unknown field `bogus`' >&2; fi]=],
+    [[  printf '{"type":"session_started","session_id":"s%s","role":"main","model":"coder-3b","cwd":"."}\n' "$n"]],
+    [=[  if [[ "$*" == *"--role main=coder-14b"* ]]; then printf '{"type":"model_switched","session_id":"s","role":"main","from":"coder-3b","to":"coder-14b"}\n'; fi]=],
+    [=[  if [[ "$*" == *"--compact"* ]]; then printf '{"type":"context_compacted","session_id":"s","before_tokens":900,"after_tokens":120,"dropped_turns":4,"lua_summary":false}\n'; fi]=],
+    [[  printf '{"type":"reasoning_delta","session_id":"s","text":"checking file\\nsecond thought"}\n']],
+    [[  printf '{"type":"tool_call_observed","session_id":"s","call_id":"c1","name":"read_file","arguments_json":"{\\"path\\":\\"sample.lua\\"}"}\n']],
+    [[  printf '{"type":"tool_result","session_id":"s","call_id":"c1","name":"read_file","truncated":false,"summary":"12 lines"}\n']],
+    [[  printf '{"type":"assistant_started","session_id":"s","works_as":"worker","trigger":"delegate","model":"coder-14b"}\n']],
+    [[  printf '{"type":"assistant_done","session_id":"s","works_as":"worker","trigger":"delegate","model":"coder-14b","question":"q","answer":"renamed foo","stats":null}\n']],
+    -- Split a JSON line across two writes to check line buffering.
+    [[  printf '{"type":"token_delta","ses']],
+    [[  sleep 0.02]],
+    [[  printf 'sion_id":"s","text":"Hello "}\n']],
+    [[  printf '{"type":"token_delta","session_id":"s","text":"world"}\n']],
+    [[  printf '{"type":"inference_completed","session_id":"s","stats":{"model":"coder-3b","backend":"llama_cpp","ttft_ms":12,"prompt_tokens":10,"prompt_eval_ms":5,"decode_tokens":20,"decode_ms":500,"cache_hit_tokens":4}}\n']],
+    [[  printf '{"type":"session_finished","session_id":"s"}\n']],
+    "  exit 0",
+    "fi",
+    "exit 0",
+  }, stub_bin)
+  uv.fs_chmod(stub_bin, tonumber("755", 8))
+  local function last_args()
+    return table.concat(vim.fn.readfile(vim.fs.joinpath(tmp_dir, "last-args")), "\n")
+  end
+
+
   local sock_path = vim.fs.joinpath(tmp_dir, "test.sock")
   local wisp = require("wisp")
-  wisp.setup({ wisp_bin = "wisp-does-not-exist", socket_path = sock_path })
-  assert_eq(wisp.socket(), sock_path, "socket path")
-  assert_eq(vim.env.WISP_IDE_SOCKET, sock_path, "WISP_IDE_SOCKET exported for :terminal")
-  local bridge = require("wisp.bridge")
-  local lock = bridge.lockfile_path()
-  assert_eq(lock, vim.fs.joinpath(tmp_dir, "wisp", "ide", vim.fn.getpid() .. ".json"), "lockfile path")
-  local lock_data = vim.json.decode(table.concat(vim.fn.readfile(lock), "\n"))
-  assert_eq(lock_data.socket, sock_path, "lockfile socket")
-  assert_eq(lock_data.cwd, vim.fn.getcwd(), "lockfile cwd")
-  assert_eq(lock_data.pid, vim.fn.getpid(), "lockfile pid")
-  local sub = vim.fs.joinpath(project, "sub")
-  vim.fn.mkdir(sub, "p")
-  vim.cmd.cd(vim.fn.fnameescape(sub))
-  lock_data = vim.json.decode(table.concat(vim.fn.readfile(lock), "\n"))
-  assert_eq(lock_data.cwd, sub, "lockfile follows :cd")
-  vim.cmd.cd(vim.fn.fnameescape(project))
+  wisp.setup({
+    wisp_bin = stub_bin,
+    socket_path = sock_path,
+    auto_start_server = false,
+  })
+  assert_eq(wisp.ensure_server(), sock_path, "ensure_server returns configured socket")
 
-  -- 3. Handshake, snapshot.
-  local sample_file = vim.fs.joinpath(project, "sample.lua")
+  -- 3. Handshake & Snapshot over UDS.
+  local sample_file = vim.fs.joinpath(tmp_dir, "sample.lua")
   vim.fn.writefile({ "local a = 1", "local b = 2", "local c = 3" }, sample_file)
   vim.cmd.edit(vim.fn.fnameescape(sample_file))
   local sample_buf = vim.api.nvim_get_current_buf()
@@ -117,14 +140,19 @@ local function run_tests()
   vim.diagnostic.set(diag_ns, sample_buf, {
     { lnum = 1, col = 6, severity = vim.diagnostic.severity.WARN, message = "unused local", source = "test" },
   })
+
   local hs = rpc_call(sock_path, 1, "handshake")
   assert(hs.ok, "handshake ok")
-  assert_eq(hs.result.capabilities.events, true, "events capability")
+  assert_eq(hs.result.ide_name, "nvim", "handshake ide_name")
+  assert_eq(hs.result.capabilities.diagnostics, true, "handshake diagnostics cap")
+
   local snap = rpc_call(sock_path, 2, "fetch_snapshot")
+  assert(snap.ok, "fetch_snapshot ok")
   assert_eq(snap.result.cursor_line, 2, "snapshot cursor_line")
+  assert_eq(snap.result.cursor_col, 3, "snapshot cursor_col")
   assert_eq(snap.result.diagnostics[1].message, "unused local", "snapshot diagnostic")
 
-  -- 4. LSP queries through Neovim's clients.
+  -- 4. LSP query edge cases: vim.NIL hover, nested symbols, unsupported method fast-fail.
   local lsp_client_id = vim.lsp.start({
     name = "wisp-mock-lsp",
     cmd = function(dispatchers)
@@ -191,152 +219,159 @@ local function run_tests()
   assert_contains(ref_res.result.output, "do not support", "unsupported method message")
   assert(elapsed_ms < 1000, "unsupported method did not wait 3000ms")
 
-  -- 5. Hunks: pure apply, auto-approve over RPC, headless review rejects.
-  local applied = bridge.apply_hunks({ "a", "b", "c" }, {
-    { start_line = 3, old_lines = { "c" }, new_lines = { "C", "D" } },
-    { start_line = 1, old_lines = {}, new_lines = { "head" } },
-  })
-  assert_eq(table.concat(applied, ","), "head,a,b,C,D", "apply_hunks bottom-up")
-  local patch = rpc_call(sock_path, 6, "propose_diff", {
+  -- 5. Safe hunk patching: line 1 insert with empty old_lines must NOT wipe existing file.
+  local patch_res = rpc_call(sock_path, 6, "propose_diff", {
     file = sample_file,
     auto_approve = true,
-    hunks = { { file = sample_file, start_line = 1, old_lines = {}, new_lines = { "-- header" }, rationale = "" } },
+    hunks = {
+      {
+        file = sample_file,
+        start_line = 1,
+        old_lines = {},
+        new_lines = { "-- header" },
+        rationale = "prepend header",
+      },
+    },
   })
-  assert(patch.ok and patch.result.applied == true, "auto-approved diff applied")
-  assert_eq(#vim.fn.readfile(sample_file), 4, "line 1 insert keeps file")
-  local headless = rpc_call(sock_path, 7, "propose_diff", {
-    file = sample_file,
-    hunks = { { file = sample_file, start_line = 1, old_lines = { "-- header" }, new_lines = {}, rationale = "" } },
-  })
-  assert(headless.ok and headless.result.applied == false, "no UI -> not applied")
+  assert(patch_res.ok and patch_res.result.applied == true, "propose_diff applied")
+  local updated_lines = vim.fn.readfile(sample_file)
+  assert_eq(#updated_lines, 4, "existing lines preserved on line 1 insert")
+  assert_eq(updated_lines[1], "-- header", "header inserted")
+  assert_eq(updated_lines[2], "local a = 1", "original line 1 shifted to line 2")
 
-  -- 6. Native diff tab: edit the proposal, :write accepts it (edited = true).
-  local diff = require("wisp.diff")
+  local denied_res = rpc_call(sock_path, 7, "propose_diff", {
+    file = sample_file,
+    auto_approve = false,
+    hunks = {},
+  })
+  assert(denied_res.ok and denied_res.result.applied == false, "headless manual diff returns false")
+
+  local reload_res = rpc_call(sock_path, 8, "reload_buffers", { files = { sample_file } })
+  assert(reload_res.ok and reload_res.result.ok == true, "reload_buffers ok")
+
+
+  -- 6. Chat turns: prompt, folded activity, answer; config error; quiet by default.
+  local transcript = require("wisp.transcript")
+  wisp.send("Explain sample.lua")
+  wait_idle("first turn finished")
+  local text = transcript.text()
+  assert_contains(text, "› Explain sample.lua", "prompt rendered")
+  assert_contains(text, "▸ 1 tool · assistant ×1 ✓", "activity line")
+  assert_contains(text, "✓ read_file · 12 lines", "tool line updated in place")
+  assert_contains(text, "✓ assistant (worker) · coder-14b", "assistant line inside the fold")
+  assert_contains(text, "│ renamed foo", "assistant answer inside the fold")
+  assert_contains(text, "Hello world", "split JSON token_delta reassembled")
+  assert_contains(text, "coder-3b · 40.0 tok/s", "stats footer")
+  assert_contains(text, "✗ config: unknown field `bogus`", "config error surfaced")
+  assert(not text:find("session ·", 1, true), "verbose lines hidden by default")
+  assert(not last_args():find("--continue", 1, true), "first turn starts a chat")
+
+  -- The activity line is a closed fold in the panel.
+  local panel = require("wisp.panel")
+  local chat_win = panel.chat_win()
+  assert(chat_win, "panel open after sending")
+  local head_row
+  for i, l in ipairs(vim.api.nvim_buf_get_lines(transcript.buf(), 0, -1, false)) do
+    if l:find("▸ 1 tool", 1, true) then
+      head_row = i
+    end
+  end
+  vim.api.nvim_win_call(chat_win, function()
+    assert(vim.fn.foldclosed(head_row) == head_row, "activity fold closed")
+    assert(vim.fn.foldclosedend(head_row) > head_row, "details inside the fold")
+  end)
+
+  -- 7. Continuation, model switch + compaction, new chat.
+  wisp.send("and the next line?")
+  wait_idle("second turn")
+  assert_contains(last_args(), "--continue s1", "second turn continues the chat")
+  assert(not last_args():find("--compact", 1, true), "no compaction without a switch")
+
+  vim.cmd("Wisp model main coder-14b")
+  assert_eq(wisp.status().main, "coder-14b", ":Wisp model sets main")
+  wisp.send("now with the bigger model")
+  wait_idle("switched turn")
+  local args = last_args()
+  assert_contains(args, "--continue s2", "still the same chat")
+  assert_contains(args, "--compact", "switch compacts the chat")
+  assert_contains(args, "--role main=coder-14b", "role passed to wisp")
+  text = transcript.text()
+  assert_contains(text, "↻ main: coder-3b → coder-14b (coder-3b unloaded)", "switch shown")
+  assert_contains(text, "↻ compacted 4 messages", "compaction shown")
+
+  wisp.send("one more")
+  wait_idle("after switch")
+  assert(not last_args():find("--compact", 1, true), "compaction only once")
+
+  require("wisp.prompt").buf()
+  assert(require("wisp.commands").run_slash("/assistant worker"), "/assistant runs")
+  assert_eq(wisp.status().works_as, "worker", "/assistant sets works_as")
+  assert(require("wisp.commands").run_slash("/new"), "/new runs")
+  assert_eq(transcript.text(), "", "/new clears the transcript")
+  wisp.send("fresh")
+  wait_idle("fresh chat")
+  assert(not last_args():find("--continue", 1, true), "/new starts a new chat")
+  assert_contains(last_args(), "--assistant worker", "works_as passed to wisp")
+
+  -- 8. Completion for :Wisp, /commands, and @mentions.
+  local cmds = require("wisp.commands")
+  assert(vim.tbl_contains(cmds.complete("", "Wisp ", 5), "model"), ":Wisp completes subcommands")
+  assert_eq(table.concat(cmds.complete("", "Wisp model ", 11), ","), "main,assistant", ":Wisp model completes roles")
+  assert(vim.tbl_contains(cmds.complete("coder", "Wisp model main coder", 21), "coder-14b"), "model keys complete")
+  local slash = require("wisp.prompt").command_items("mo")
+  assert_eq(slash[1].word, "/model", "/ completion")
+  local mentions = require("wisp.prompt").mention_items("")
+  assert_eq(mentions[1].word, "@buffer", "@ completion starts with editor context")
+
+  -- 9. Inline review: accept one hunk, reject the other.
   local real_uis = vim.api.nvim_list_uis
   vim.api.nvim_list_uis = function()
     return { {} }
   end
-  local result
-  diff.review(sample_file, {
-    { file = sample_file, start_line = 2, old_lines = { "local a = 1" }, new_lines = { "local a = 10" }, rationale = "" },
-  }, false, function(ok, edited)
-    result = { ok = ok, edited = edited }
+  local review_file = vim.fs.joinpath(tmp_dir, "review.lua")
+  vim.fn.writefile({ "one", "two", "three", "four" }, review_file)
+  local decision
+  require("wisp.review").propose(review_file, {
+    { start_line = 1, old_lines = { "one" }, new_lines = { "ONE" } },
+    { start_line = 4, old_lines = { "four" }, new_lines = { "FOUR", "five" } },
+  }, false, function(applied, edited)
+    decision = { applied = applied, edited = edited }
   end)
-  assert_eq(vim.api.nvim_buf_get_name(0):match("wisp://proposed/.*sample%.lua") ~= nil, true, "proposal buffer open")
-  assert_eq(vim.wo.diff, true, "proposal window in diff mode")
-  vim.api.nvim_buf_set_lines(0, 2, 3, false, { "local b = 20" })
-  vim.cmd("write")
-  wait_for(function()
-    return result ~= nil
-  end, "diff accept callback")
-  assert_eq(result.ok, true, "diff accepted")
-  assert_eq(result.edited, true, "user edit detected")
-  local after = vim.fn.readfile(sample_file)
-  assert_eq(after[2], "local a = 10", "proposal applied")
-  assert_eq(after[3], "local b = 20", "user's tweak applied")
-  assert_eq(#vim.api.nvim_list_tabpages(), 1, "diff tab closed")
+  local rbuf = vim.api.nvim_get_current_buf()
+  assert_eq(vim.api.nvim_buf_get_name(rbuf), vim.uv.fs_realpath(review_file) or review_file, "review opens the file")
+  assert_eq(table.concat(vim.api.nvim_buf_get_lines(rbuf, 0, -1, false), ","), "ONE,two,three,FOUR,five", "proposal shown in the buffer")
+  assert_eq(require("wisp.review").active().pending, 2, "two hunks pending")
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  vim.api.nvim_feedkeys("ga", "mx", false)
+  vim.api.nvim_win_set_cursor(0, { 4, 0 })
+  vim.api.nvim_feedkeys("gr", "mx", false)
+  assert(decision ~= nil, "review finished after both hunks")
+  assert(decision.applied and decision.edited, "partly accepted = applied + edited")
+  assert_eq(table.concat(vim.fn.readfile(review_file), ","), "ONE,two,three,four", "only the accepted hunk was written")
+  assert_eq(require("wisp.review").active(), nil, "review closed")
 
-  local rejected
-  diff.review(sample_file, {
-    { file = sample_file, start_line = 1, old_lines = { "-- header" }, new_lines = {}, rationale = "" },
-  }, false, function(ok)
-    rejected = ok
+  -- Approval float.
+  local approved
+  require("wisp.review").approve("shell", "run tests", "cargo test", function(ok)
+    approved = ok
   end)
-  vim.cmd("tabclose")
-  wait_for(function()
-    return rejected ~= nil
-  end, "closing the tab rejects")
-  assert_eq(rejected, false, "closed tab = rejected")
-  assert_eq(vim.fn.readfile(sample_file)[1], "-- header", "rejected diff left file alone")
+  vim.api.nvim_feedkeys("y", "mx", false)
+  assert_eq(approved, true, "approval float approves with y")
   vim.api.nvim_list_uis = real_uis
 
-  -- 7. Events -> statusline + User WispEvent.
-  local seen = {}
-  vim.api.nvim_create_autocmd("User", {
-    pattern = "WispEvent",
-    callback = function(ev)
-      seen[#seen + 1] = ev.data.type
-    end,
-  })
-  assert_eq(wisp.statusline(), "", "statusline empty before any run")
-  rpc_call(sock_path, 10, "event", { type = "run_started", prompt = "fix it" })
-  assert_eq(wisp.statusline(), "wisp ▸ thinking", "running")
-  rpc_call(sock_path, 11, "event", { type = "tool", name = "edit_file" })
-  assert_eq(wisp.statusline(), "wisp ▸ edit_file", "tool label")
-  rpc_call(sock_path, 12, "event", { type = "advisor", trigger = "stuck", model = "big", done = false })
-  assert_eq(wisp.statusline(), "wisp ▸ advisor (stuck)", "advisor label")
-  rpc_call(sock_path, 13, "event", { type = "inference", tok_s = 18.24 })
-  rpc_call(sock_path, 14, "event", { type = "run_finished", ok = true, steps = 3 })
-  assert_eq(wisp.statusline(), "wisp ✓ 18.2 tok/s", "finished")
-  assert_eq(#seen, 5, "User WispEvent fired per event")
+  -- 10. While in the prompt, wisp still sees the code file.
+  panel.open({ focus = true })
+  local snap = rpc_call(sock_path, 9, "fetch_snapshot")
+  assert(snap.ok, "fetch_snapshot from the panel ok")
+  assert(snap.result.active_file ~= vim.NIL and not tostring(snap.result.active_file):match("^wisp://"), "snapshot keeps the code file")
 
-  -- 8. Send + terminal command lines.
-  local send = require("wisp.send")
-  assert_eq(send.mention(sample_file, 12, 3), "@sample.lua:3-12 ", "range mention (normalized)")
-  assert_eq(send.mention(sample_file), "@sample.lua ", "file mention")
-  vim.cmd.edit(vim.fn.fnameescape(sample_file))
-  vim.cmd("2,3WispSend")
-  assert_eq(vim.fn.getreg('"'), "@sample.lua:2-3 ", "no terminal/tmux -> clipboard")
-  local term = require("wisp.terminal")
-  assert_eq(term.command_line("run fix the parser"), "'wisp-does-not-exist' run -- 'fix the parser'", "run quoted")
-  assert_eq(term.command_line("status"), "'wisp-does-not-exist' status", "passthrough")
-
-  -- 9. Terminal: opens a shell with WISP_IDE_SOCKET, :WispSend types into it.
-  vim.o.shell = "sh"
-  wisp.wisp("")
-  assert(term.channel() ~= nil, "terminal shell running")
-  vim.fn.chansend(term.channel(), "echo SOCK=$WISP_IDE_SOCKET\r")
-  local term_buf = vim.api.nvim_get_current_buf()
-  wait_for(function()
-    return table.concat(vim.api.nvim_buf_get_lines(term_buf, 0, -1, false), "\n"):find("SOCK=" .. sock_path, 1, true) ~= nil
-  end, "terminal inherits WISP_IDE_SOCKET")
-  vim.cmd("stopinsert")
-  term.hide()
-  assert_eq(term.is_visible(), false, "terminal hidden")
-  vim.cmd.edit(vim.fn.fnameescape(sample_file))
-  vim.cmd("1WispSend")
-  wait_for(function()
-    return table.concat(vim.api.nvim_buf_get_lines(term_buf, 0, -1, false), "\n"):find("@sample.lua:1-1", 1, true) ~= nil
-  end, "WispSend typed into the terminal")
-  vim.cmd("stopinsert")
-  term.hide()
-
-  -- 10. FIM completion: request body, response parsing, curl args, ghost text accept.
-  local complete = require("wisp.complete")
-  local cbuf = vim.api.nvim_create_buf(true, false)
-  vim.api.nvim_set_current_buf(cbuf)
-  vim.api.nvim_buf_set_lines(cbuf, 0, -1, false, { "fn main() {", "    let x = ", "}" })
-  local req = complete.build_request(cbuf, 1, 12)
-  assert_eq(req.input_prefix, "fn main() {\n", "prefix")
-  assert_eq(req.prompt, "    let x = ", "line prefix")
-  assert_eq(req.input_suffix, "\n}", "suffix")
-  assert_eq(req.cache_prompt, true, "cache_prompt")
-  local parsed = complete.parse_response(vim.json.encode({ content = "42;\n    println!(x);\n\n" }))
-  assert_eq(table.concat(parsed, "|"), "42;|    println!(x);", "trailing blank lines dropped")
-  assert_eq(complete.parse_response(vim.json.encode({ content = "  \n" })), nil, "whitespace-only ignored")
-  local unix = complete.curl_args("unix:///run/fim.sock", "/infill", "{}", 3)
-  assert_eq(unix[#unix], "http://localhost/infill", "unix URL")
-  assert_eq(vim.tbl_contains(unix, "/run/fim.sock"), true, "unix socket flag")
-  local http = complete.curl_args("http://127.0.0.1:8012/", "/health", nil, 2)
-  assert_eq(http[#http], "http://127.0.0.1:8012/health", "http URL")
-  complete._show(cbuf, 1, 12, parsed)
-  assert_eq(complete.visible(), true, "ghost text shown")
-  assert_eq(#vim.api.nvim_buf_get_extmarks(cbuf, -1, 0, -1, {}), 1, "one extmark")
-  vim.api.nvim_win_set_cursor(0, { 2, 12 })
-  complete.accept(false)
-  assert_eq(vim.api.nvim_buf_get_lines(cbuf, 1, 3, false)[1], "    let x = 42;", "accepted line 1")
-  assert_eq(vim.api.nvim_buf_get_lines(cbuf, 2, 3, false)[1], "    println!(x);", "accepted line 2")
-  assert_eq(complete.visible(), false, "ghost text cleared")
-
-  -- 11. Bridge stop removes socket + lockfile.
+  -- 11. Health check runs.
   vim.cmd("checkhealth wisp")
+
   local client = vim.lsp.get_client_by_id(lsp_client_id)
   if client then
     client:stop(true)
   end
-  wisp.stop_server()
-  assert_eq(vim.fn.filereadable(lock), 0, "lockfile removed")
-  assert_eq(uv.fs_stat(sock_path), nil, "socket removed")
   print("ALL WISP.NVIM TESTS PASSED")
 end
 

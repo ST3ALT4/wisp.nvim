@@ -1,78 +1,137 @@
--- wisp.nvim: Neovim as the IDE half of the `wisp` CLI.
---
--- You run `wisp` in a terminal (a tmux pane, or `:Wisp`). Neovim answers it: editor context and
--- LSP, proposed edits as native diff tabs, buffer reloads, progress in your statusline. Plus
--- `:WispSend` (range → `@file:L-R` in the CLI prompt), `:WispSessions`, and FIM ghost text.
+--- wisp.nvim: a chat with the `wisp` coding agent in a bottom panel, with inline review of its
+--- edits. See `:help wisp`.
 local M = {}
 
-local cfg = require("wisp.config")
+local config = require("wisp.config")
 
-M.config = cfg.options
+local cleanup_registered = false
 
-local function load_global()
-  local g = vim.g.wisp
-  if type(g) == "function" then
-    g = g()
+local function ensure_cleanup()
+  if cleanup_registered then
+    return
   end
-  return type(g) == "table" and g or {}
+  cleanup_registered = true
+  vim.api.nvim_create_autocmd("VimLeavePre", {
+    group = vim.api.nvim_create_augroup("WispNvimCleanup", { clear = true }),
+    callback = function()
+      require("wisp.job").stop()
+      require("wisp.bridge").stop_server()
+    end,
+  })
 end
 
---- Configure the plugin (optional; `vim.g.wisp = {...}` works too).
+--- The merged options (read-only use).
+M.config = config.options
+
+--- Configure wisp.nvim (optional; `vim.g.wisp` works too).
+---@param opts? table see `:help wisp-config`
 function M.setup(opts)
-  cfg.set(vim.tbl_deep_extend("force", load_global(), opts or {}))
-  M.config = cfg.options
-  vim.api.nvim_set_hl(0, "WispDiffTitle", { link = "Title", default = true })
-  if cfg.options.auto_start_server then
-    require("wisp.bridge").start()
+  M.config = config.apply(opts)
+  ensure_cleanup()
+  local key = M.config.keys and M.config.keys.toggle
+  if key then
+    vim.keymap.set({ "n", "x" }, key, ":Wisp<CR>", { silent = true, desc = "wisp: toggle panel" })
   end
-  require("wisp.complete").setup()
-  M._did_setup = true
-end
-
-local function ensure_setup()
-  if not M._did_setup then
-    M.setup({})
+  if M.config.auto_start_server then
+    require("wisp.bridge").ensure_server()
   end
 end
 
---- Socket `wisp run` connects to (starts the bridge if needed).
-function M.socket()
-  ensure_setup()
-  return require("wisp.bridge").start()
+local function init()
+  M.config = config.apply()
+  ensure_cleanup()
 end
 
---- `:Wisp [args]`: toggle the wisp terminal, or run `wisp <args>` in it.
-function M.wisp(args)
-  M.socket()
-  require("wisp.terminal").run(args)
+--- Open/close the panel.
+function M.toggle()
+  init()
+  require("wisp.panel").toggle()
 end
 
---- `:[range]WispSend`
-function M.send(opts)
-  ensure_setup()
-  require("wisp.send").send(opts)
+---@param opts? { focus?: boolean|"insert" }
+function M.open(opts)
+  init()
+  require("wisp.panel").open(opts)
 end
 
---- `:WispSessions`
-function M.sessions()
-  ensure_setup()
-  require("wisp.sessions").pick()
+function M.close()
+  require("wisp.panel").close()
 end
 
---- `:WispComplete [toggle|enable|disable|status]`
-function M.complete(arg)
-  ensure_setup()
-  require("wisp.complete").command(arg)
+--- Send a prompt as the next turn of the chat.
+---@param text string
+function M.send(text)
+  init()
+  require("wisp.prompt").send(text)
 end
 
---- Statusline component (`""` until the first run).
-function M.statusline()
-  return require("wisp.status").statusline()
+--- Stop the running turn.
+function M.stop()
+  require("wisp.job").stop()
 end
 
---- Stop the bridge (socket + lockfile).
+--- Start a new chat.
+function M.new_chat()
+  require("wisp.commands").run_slash("/new")
+end
+
+--- Choose the model for `main` or `assistant` in this chat (nil = init.lua's choice).
+---@param role "main"|"assistant"
+---@param key string|nil
+function M.set_role_model(role, key)
+  init()
+  require("wisp.job").set_role_model(role, key)
+end
+
+--- `thinker` / `worker` for the assistant in this chat (nil = init.lua's choice).
+---@param works_as "thinker"|"worker"|nil
+function M.set_works_as(works_as)
+  require("wisp.job").set_works_as(works_as)
+end
+
+--- Every model wisp knows.
+---@return string[]
+function M.models()
+  init()
+  return require("wisp.job").models()
+end
+
+--- `wisp config show` as a table, plus wisp's stderr.
+function M.config_report()
+  init()
+  return require("wisp.job").config_report()
+end
+
+--- Path of wisp's init.lua.
+function M.init_lua_path()
+  init()
+  return require("wisp.job").init_lua_path()
+end
+
+--- Start the IDE socket (if needed) and return its path.
+function M.ensure_server()
+  init()
+  ensure_cleanup()
+  return require("wisp.bridge").ensure_server()
+end
+
 function M.stop_server()
-  require("wisp.bridge").stop()
+  require("wisp.bridge").stop_server()
+end
+
+--- Current state: socket, run, panel, chat.
+function M.status()
+  local job = require("wisp.job")
+  return {
+    socket_path = require("wisp.bridge").socket_path(),
+    running = job.running(),
+    panel_open = require("wisp.panel").is_open(),
+    chat = job.chat_state(),
+    main = job.role_model("main"),
+    assistant = job.role_model("assistant"),
+    works_as = job.works_as(),
+    review = require("wisp.review").active(),
+  }
 end
 
 return M

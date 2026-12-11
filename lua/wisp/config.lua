@@ -1,61 +1,73 @@
--- Shared, mutable plugin configuration.
+--- Options for wisp.nvim: defaults, `vim.g.wisp`, and `setup()` merged once.
 local M = {}
 
----@class WispNvimConfig
+---@class WispNvimOptions
 M.defaults = {
-  --- `wisp` binary (name on $PATH or absolute path).
+  --- `wisp` executable.
   wisp_bin = "wisp",
-  --- IDE socket path (default: $XDG_RUNTIME_DIR/wisp-nvim-<pid>.sock).
+  --- IDE socket path (default: `$XDG_RUNTIME_DIR/wisp-nvim-<pid>.sock`).
   socket_path = nil,
-  --- Apply proposed edits and approve commands without asking.
+  --- Apply edits and safe commands without asking (passes `--auto-approve`).
   auto_approve = false,
-  --- Start the IDE bridge (socket + lockfile) in setup().
+  --- Start the IDE socket on `setup()` (otherwise on the first run).
   auto_start_server = true,
-  --- Timeout for LSP queries answered on wisp's behalf.
+  --- Timeout for LSP queries wisp makes through Neovim.
   lsp_timeout_ms = 3000,
-  --- Custom diff handler `fun(file, hunks, auto_approve): boolean` (replaces the diff tab).
+  chat = {
+    --- Fold the chat into one summary when a role switches model.
+    compact_on_switch = true,
+  },
+  --- Default models for this Neovim (`models` keys or a unique part); nil = wisp's init.lua.
+  roles = { main = nil, assistant = nil },
+  assistant = {
+    --- "thinker" | "worker" | nil (nil = init.lua).
+    works_as = nil,
+  },
+  ui = {
+    --- Panel height: a fraction of the screen (< 1) or rows.
+    height = 0.35,
+    --- Rows for the prompt under the transcript.
+    prompt_height = 3,
+    --- Show session/profile/route/server lines in the transcript.
+    verbose = false,
+    --- Keep the model's thinking (inside the activity fold).
+    show_thinking = true,
+  },
+  review = {
+    --- Review edits inline in the real buffer (`ga`/`gr` per hunk). false = per-file prompt.
+    inline = true,
+  },
+  keys = {
+    --- Optional global mapping that toggles the panel, e.g. "<leader>aa".
+    toggle = nil,
+  },
+  --- Optional override: fun(file, hunks, auto_approve): boolean
   on_diff_proposal = nil,
-  --- Custom approval handler `fun(kind, summary, detail): boolean`.
+  --- Optional override: fun(kind, summary, detail): boolean
   on_approval = nil,
-  --- `vim.notify` when a run finishes or fails while the wisp terminal is hidden.
-  notify = true,
-  terminal = {
-    --- "bottom" | "right" | "float"
-    position = "bottom",
-    --- Fraction of the editor (0-1) or absolute rows/columns.
-    size = 0.3,
-  },
-  send = {
-    --- tmux target for :WispSend when no wisp terminal is open (`tmux send-keys -t`).
-    tmux_target = "{last}",
-  },
-  complete = {
-    --- Inline completion is on when `model` (a wisp `models` key) or `url` is set.
-    enabled = nil,
-    --- wisp `models` key of a FIM model; endpoint comes from `wisp --json server cmd <model>`.
-    model = nil,
-    --- Explicit llama-server URL (`http://…` or `unix:///path.sock`) instead of `model`.
-    url = nil,
-    --- Run `wisp server start <model>` once if the server is down.
-    auto_start = true,
-    debounce_ms = 150,
-    n_predict = 128,
-    t_max_predict_ms = 500,
-    max_prefix_lines = 256,
-    max_suffix_lines = 64,
-    filetypes_exclude = { "help", "gitcommit", "gitrebase", "TelescopePrompt", "snacks_picker_input", "minifiles" },
-    keys = {
-      accept = "<Tab>",
-      accept_line = "<S-Tab>",
-    },
-  },
 }
 
 M.options = vim.deepcopy(M.defaults)
 
---- Merge user options (setup() or vim.g.wisp).
-function M.set(opts)
-  M.options = vim.tbl_deep_extend("force", vim.deepcopy(M.defaults), opts or {})
+local merged_global = false
+
+--- Merge `vim.g.wisp` (once) and then `opts` into the options.
+---@param opts? table
+---@return table
+function M.apply(opts)
+  if not merged_global then
+    merged_global = true
+    local g = vim.g.wisp
+    if type(g) == "function" then
+      g = g()
+    end
+    if type(g) == "table" then
+      M.options = vim.tbl_deep_extend("force", M.options, g)
+    end
+  end
+  if opts then
+    M.options = vim.tbl_deep_extend("force", M.options, opts)
+  end
   return M.options
 end
 

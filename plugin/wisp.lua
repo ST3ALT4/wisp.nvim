@@ -8,45 +8,24 @@ if vim.g.loaded_wisp_nvim then
 end
 vim.g.loaded_wisp_nvim = true
 
-local function wisp()
-  return require("wisp")
-end
-
-local subcommands = { "run", "ask", "status", "doctor", "sessions", "server", "config", "daemon" }
-
 vim.api.nvim_create_user_command("Wisp", function(opts)
-  wisp().wisp(opts.args)
+  require("wisp").config = require("wisp.config").apply()
+  require("wisp.commands").dispatch(opts)
 end, {
   nargs = "*",
-  desc = "Toggle the wisp terminal, or run `wisp <args>` in it",
-  complete = function(arg_lead, cmdline)
-    if cmdline:match("^%S+%s+%S+%s") then
-      return {}
-    end
-    return vim.tbl_filter(function(s)
-      return s:find(arg_lead, 1, true) == 1
-    end, subcommands)
+  range = true,
+  complete = function(lead, line, pos)
+    return require("wisp.commands").complete(lead, line, pos)
   end,
+  desc = "wisp: toggle the panel, send a prompt, or run a subcommand (model, assistant, new, stop, compact, config, doctor)",
 })
 
-vim.api.nvim_create_user_command("WispSend", function(opts)
-  wisp().send(opts)
-end, { range = true, desc = "Type @file[:L1-L2] into the wisp CLI prompt" })
-
-vim.api.nvim_create_user_command("WispSessions", function()
-  wisp().sessions()
-end, { desc = "Pick a past wisp session and read its transcript" })
-
-vim.api.nvim_create_user_command("WispComplete", function(opts)
-  wisp().complete(opts.args)
-end, {
-  nargs = "?",
-  complete = function()
-    return { "toggle", "enable", "disable", "status" }
-  end,
-  desc = "Inline FIM completion on/off",
-})
-
-vim.api.nvim_create_user_command("WispDoctor", function()
-  wisp().wisp("doctor")
-end, { desc = "Run `wisp doctor` in the wisp terminal" })
+if vim.g.wisp ~= nil then
+  vim.api.nvim_create_autocmd("VimEnter", {
+    group = vim.api.nvim_create_augroup("WispNvimAutoStart", { clear = true }),
+    once = true,
+    callback = function()
+      require("wisp").setup({})
+    end,
+  })
+end

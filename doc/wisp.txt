@@ -1,140 +1,198 @@
-*wisp.txt*    Neovim as the editor half of the wisp CLI
+*wisp.txt*    Chat with the wisp coding agent in Neovim (>= 0.12)
 
 ==============================================================================
 CONTENTS                                                       *wisp-contents*
 
   1. Overview ................................................. |wisp.nvim|
   2. Setup .................................................... |wisp-setup|
-  3. Commands ................................................. |wisp-commands|
-  4. Diff review .............................................. |wisp-diff|
-  5. Statusline & events ...................................... |wisp-status|
-  6. Inline completion ........................................ |wisp-complete|
-  7. Configuration ............................................ |wisp-config|
+  3. The panel ................................................ |wisp-panel|
+  4. The prompt ............................................... |wisp-prompt|
+  5. :Wisp and /commands ...................................... |:Wisp|
+  6. Models and the assistant ................................. |wisp-models|
+  7. Reviewing edits .......................................... |wisp-review|
+  8. Configuration ............................................ |wisp-config|
+  9. Health ................................................... |wisp-health|
 
 ==============================================================================
 1. OVERVIEW                                                        *wisp.nvim*
 
-You use the `wisp` CLI in a terminal (a tmux pane, or |:Wisp|). This plugin
-makes Neovim answer it:
+wisp.nvim is a chat with `wisp` in a panel along the bottom of the editor.
 
-- Discovery: on setup Neovim writes $XDG_RUNTIME_DIR/wisp/ide/<pid>.json.
-  A plain `wisp run` in any directory under Neovim's cwd attaches to it.
-  Terminals started inside Neovim also get $WISP_IDE_SOCKET.
-- Proposed edits open as native diff tabs (|wisp-diff|).
-- wisp's LSP queries are answered by Neovim's attached clients.
-- |:WispSend| types `@file:L1-L2` mentions into the wisp prompt.
-- Run progress shows in your statusline (|wisp-status|).
-- Optional FIM ghost text from a small local model (|wisp-complete|).
+- One continuing chat: follow-ups see the earlier turns.
+- Each turn shows your prompt, one folded line with what the agent did
+  (thinking, tools, edits, assistant calls), then the answer.
+- Edits are reviewed in the real buffer, hunk by hunk.
+- Pick which model is `main` and which is the `assistant` per chat; wisp
+  unloads the old model and loads the new one, and the chat is folded into a
+  summary so the new model starts clean.
 
-Run |:checkhealth| wisp to check the binary, socket, lockfile, LSP clients,
-and the completion server.
+wisp sees what you see: the code window's file, cursor, selection, and
+diagnostics, and it asks Neovim's LSP clients for definitions and references.
 
 ==============================================================================
 2. SETUP                                                          *wisp-setup*
+
 >lua
-    vim.pack.add({ "https://github.com/ST3ALT4/wisp.nvim" })
-    require("wisp").setup({
-      wisp_bin = "wisp",
-      complete = { model = "fim" },
-    })
+  vim.pack.add({ "https://github.com/ST3ALT4/wisp.nvim" })
+  require("wisp").setup({ keys = { toggle = "<leader>aa" } })
 <
 `setup()` is optional; `vim.g.wisp = { ... }` works too.
 
 ==============================================================================
-3. COMMANDS                                                    *wisp-commands*
+3. THE PANEL                                                      *wisp-panel*
 
-                                                                       *:Wisp*
-:Wisp [args]
-    Without args: toggle a terminal running 'shell'. <C-q> in terminal mode
-    hides it. With args: run `wisp {args}` in it. For `run` and `ask` the
-    rest is quoted as the prompt: `:Wisp run fix the parser`.
+`:Wisp` (or your toggle key) opens the panel: the transcript on top, the
+prompt below it. The winbar shows the status, the models in use, and the
+last speed. The code window keeps its size and focus rules.
 
-                                                                   *:WispSend*
-:[range]WispSend
-    Type `@relpath:L1-L2 ` (or `@relpath ` without a range) into the wisp
-    terminal; if none is open and you are in tmux, into the pane
-    `send.tmux_target`; else copy it to the clipboard.
-
-                                                               *:WispSessions*
-:WispSessions
-    Pick a past run (|vim.ui.select|) and open its transcript in a tab.
-
-                                                               *:WispComplete*
-:WispComplete [toggle|enable|disable|status]
-    Turn inline completion on or off.
-
-                                                                 *:WispDoctor*
-:WispDoctor
-    Run `wisp doctor` in the wisp terminal.
-
-==============================================================================
-4. DIFF REVIEW                                                     *wisp-diff*
-
-Each `propose_diff` opens a tab: left is the file as it is now, right is the
-proposal (`wisp://proposed/...`) in |diff-mode|. The right side is editable.
-
-    ga  or  :w      accept the right side (with your edits)
-    gr  or  q       reject
-    closing the tab rejects
-
-Proposals queue up one at a time. Command approvals use |vim.ui.select|.
-`auto_approve = true` applies everything without asking.
-
-==============================================================================
-5. STATUSLINE & EVENTS                                           *wisp-status*
-
-`require("wisp").statusline()` returns "" before the first run, then for
-example `wisp ▸ edit_file`, `wisp ▸ advisor (stuck)`, `wisp ✓ 18.2 tok/s`.
-
-                                                              *WispEvent*
-Every progress event fires `User WispEvent` with the event in `ev.data`:
->lua
-    vim.api.nvim_create_autocmd("User", {
-      pattern = "WispEvent",
-      callback = function(ev) print(ev.data.type) end,
-    })
+A turn looks like this: >
+  › fix the off-by-one in parse()
+    ▸ 3 tools · edited parse.rs · assistant ×1 ✓   (5 lines · za)
+  Fixed it: the loop ran one past the end …
+    ─ qwen3.5-35b-a3b · 14.2 tok/s · ttft 300ms · ctx 8.1k
 <
-Types: run_started, tool, edit, advisor, inference, error, run_finished.
+The `▸` line is a fold. `za` opens it: thinking, each tool call and result,
+edits, and the assistant's answer. Model switches, compaction, config errors,
+and other errors stay visible outside the fold.
+
+In the transcript: `i`/`a` write a prompt, `q` hides the panel, `<C-c>` stops
+the turn. Everything else is plain Vim (`za`, `zR`, search, yank).
+
+Set `ui.verbose = true` to also see session, profile, routing, and model
+server lines (inside the fold).
 
 ==============================================================================
-6. INLINE COMPLETION                                           *wisp-complete*
+4. THE PROMPT                                                    *wisp-prompt*
 
-Declare a small FIM model in ~/.config/wisp/init.lua:
->lua
-    models = {
-      fim = { backend = "laptop", file = "~/models/qwen2.5-coder-1.5b-q8_0.gguf",
-              ctx = 8192, threads = 4, preload = false },
+  `<CR>`              Send (insert and normal mode). With the completion
+                    menu open, accept the item instead.
+  `<C-j>` `<S-CR>`      New line.
+  `<Up>` `<Down>`       Earlier prompts (on the first / last line).
+  `<C-c>`             Stop the turn.
+  `<M-x>`             Drop the attached context.
+  `q`                 Hide the panel (normal mode).
+
+Typing `@` completes:
+  `@path/to/file`     The file goes with the prompt (`@file:10-20` for lines).
+  `@buffer`           The file in the code window.
+  `@diagnostics`      Its diagnostics, as text.
+
+Typing `/` at the start completes the commands of |:Wisp|.
+
+Context chips: `:'<,'>Wisp` attaches the selected lines; the prompt winbar
+shows them (`ctx: parse.rs:10-20`). They go with the next prompt.
+
+==============================================================================
+5. :WISP AND /COMMANDS                                                 *:Wisp*
+
+:Wisp                   Toggle the panel.
+:Wisp {prompt}          Send {prompt}.
+:'<,'>Wisp [{prompt}]   Attach the selection; send {prompt} or open the
+                        prompt.
+:Wisp new               Start a new chat (clears the transcript).
+:Wisp stop              Stop the running turn.
+:Wisp model [{role}] [{model}|-]
+                        Choose the model of `main` or `assistant` for this
+                        chat. Without arguments, pick from a list. `-` goes
+                        back to init.lua's choice. {model} is a model key or
+                        a unique part of one (`27b`). `:Wisp model 27b` is
+                        `main`.
+:Wisp assistant thinker|worker|-
+                        How the assistant works in this chat
+                        (|wisp-models|).
+:Wisp compact           Start the next turn from a summary of the chat.
+:Wisp config [edit]     Show what wisp uses (machine, roles, models), or
+                        open wisp's init.lua.
+:Wisp doctor            Check hardware, backend, and models.
+:Wisp socket            Print the IDE socket path.
+
+Each one also works in the prompt: `/model main 27b`, `/new`, `/compact`.
+A prompt that starts with one of these words is a command; write it in the
+prompt box if you mean the text.
+
+==============================================================================
+6. MODELS AND THE ASSISTANT                                      *wisp-models*
+
+wisp has two roles you can switch from Neovim:
+
+  `main`        Runs every step of the chat.
+  `assistant`   A second model next to main. It works as
+                `thinker`  main asks it for advice (and it is called when
+                         main keeps failing); use a bigger model, or
+                `worker`   main hands it tasks with a `delegate` tool; it does
+                         them with the same tools and approvals and reports
+                         back; use a smaller, faster model.
+
+Defaults come from wisp's init.lua (`roles.main`, `roles.assistant`). A
+choice made here lasts for this Neovim chat. When a role changes model, wisp
+unloads the role's previous model (unless another role still uses it) and
+loads the new one. The next turn starts from a summary of the chat
+(`chat.compact_on_switch`), shown as: >
+  ↻ main: 35b-a3b → 27b (35b-a3b unloaded)
+  ↻ compacted 12 messages · 9400 → 600 tokens
+<
+Other clients (the CLI, another machine) use init.lua's models; their next
+run swaps back. Programs that talk to a model server directly (not through
+wisp) lose it while it is unloaded.
+
+==============================================================================
+7. REVIEWING EDITS                                               *wisp-review*
+
+When wisp edits a file, the file opens in the code window with the change
+in place: added lines highlighted, removed lines shown above them in red.
+
+  `ga`        Accept the hunk at the cursor.
+  `gr`        Reject it (the old text comes back).
+  `gA` `gR`     Accept / reject all remaining hunks.
+  `]c` `[c`     Next / previous hunk.
+
+When every hunk is decided the buffer is written and wisp continues. If you
+kept only some hunks, wisp is told to re-read the file. These keys exist only
+during the review. With `review.inline = false`, a small prompt asks per file.
+With `auto_approve`, edits apply without asking.
+
+Commands that need approval show a small box above the prompt: `y` approves,
+`n` denies.
+
+==============================================================================
+8. CONFIGURATION                                                 *wisp-config*
+
+Defaults: >lua
+  require("wisp").setup({
+    wisp_bin = "wisp",
+    socket_path = nil,          -- $XDG_RUNTIME_DIR/wisp-nvim-<pid>.sock
+    auto_approve = false,       -- pass --auto-approve, skip reviews
+    auto_start_server = true,   -- start the IDE socket on setup()
+    lsp_timeout_ms = 3000,
+    chat = { compact_on_switch = true },
+    roles = { main = nil, assistant = nil },  -- default models (nil = init.lua)
+    assistant = { works_as = nil },           -- "thinker" | "worker" | nil
+    ui = {
+      height = 0.35,            -- fraction of the screen, or rows
+      prompt_height = 3,
+      verbose = false,
+      show_thinking = true,
     },
+    review = { inline = true },
+    keys = { toggle = nil },    -- e.g. "<leader>aa"
+    on_diff_proposal = nil,     -- fun(file, hunks, auto_approve): boolean
+    on_approval = nil,          -- fun(kind, summary, detail): boolean
+  })
 <
-and set `complete = { model = "fim" }`. The endpoint comes from
-`wisp --json server cmd fim`; if the server is down it is started once with
-`wisp server start fim`.
-
-    <Tab>       accept the suggestion
-    <S-Tab>     accept its first line
-
-Both keys fall through when no suggestion is shown. Disable per buffer with
-`vim.b.wisp_complete = false`. Highlight: `WispGhost` (links to Comment).
+Lua API: `require("wisp")` has `toggle()`, `open()`, `close()`, `send(text)`,
+`stop()`, `new_chat()`, `set_role_model(role, key)`, `set_works_as(w)`,
+`models()`, `config_report()`, `init_lua_path()`, and `status()`.
 
 ==============================================================================
-7. CONFIGURATION                                                 *wisp-config*
+9. HEALTH                                                        *wisp-health*
 
-    wisp_bin              "wisp"
-    socket_path           $XDG_RUNTIME_DIR/wisp-nvim-<pid>.sock
-    auto_approve          false
-    auto_start_server     true
-    lsp_timeout_ms        3000
-    on_diff_proposal      fun(file, hunks, auto_approve): boolean
-    on_approval           fun(kind, summary, detail): boolean
-    notify                true
-    terminal.position     "bottom" | "right" | "float"
-    terminal.size         0.3
-    send.tmux_target      "{last}"
-    complete.model        nil (a wisp `models` key)
-    complete.url          nil (explicit http:// or unix:// endpoint)
-    complete.auto_start   true
-    complete.debounce_ms  150
-    complete.n_predict    128
-    complete.keys         { accept = "<Tab>", accept_line = "<S-Tab>" }
+`:checkhealth wisp` checks Neovim, the `wisp` binary, the socket directory,
+LSP clients, and wisp's own config: whether init.lua applied (if not, wisp
+runs on its defaults), the machine, the models in use, the models chosen in
+Neovim, and whether lua_ls types sit next to init.lua.
 
- vim:tw=78:ts=8:ft=help:norl:
+The IDE protocol (NDJSON over `--ide-socket`): `handshake`, `fetch_snapshot`,
+`lsp_query` (`diagnostics`, `definition`, `references`, `hover`, `symbols`),
+`propose_diff`, `request_approval`, `reload_buffers`.
+
+vim:tw=78:ts=8:ft=help:norl:
