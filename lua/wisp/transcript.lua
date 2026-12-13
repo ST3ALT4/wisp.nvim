@@ -290,6 +290,36 @@ function M.note(text, group)
   append({ text }, group or "WispNotice")
 end
 
+--- The output of a `/command`, inline in the chat: `› /title` and the lines under it. While a
+--- turn is streaming it waits for the turn to end, so it never splits the answer.
+---@param title string
+---@param lines string[]
+---@param group? string highlight for the lines (default WispMuted)
+function M.command(title, lines, group)
+  if state.turn and not state.turn.done and require("wisp.job").running() then
+    state.held = state.held or {}
+    state.held[#state.held + 1] = { title, lines, group }
+    return
+  end
+  local block = { "", "› " .. title }
+  for _, l in ipairs(lines) do
+    block[#block + 1] = "  " .. l
+  end
+  local row = append(block, nil)
+  edit(function(buf)
+    hl_rows(buf, row + 1, row + 1, "WispTitle")
+    hl_rows(buf, row + 2, row + #block - 1, group or "WispMuted")
+  end)
+end
+
+local function flush_held()
+  local held = state.held
+  state.held = nil
+  for _, h in ipairs(held or {}) do
+    M.command(h[1], h[2], h[3])
+  end
+end
+
 local function stop_thinking()
   local t = state.turn
   if t and t.think then
@@ -552,6 +582,7 @@ function M.finish(ok)
     end
     refresh_header()
   end
+  flush_held()
 end
 
 --- An inline review started in the code window.
@@ -572,7 +603,7 @@ end
 
 --- Clear the transcript (a new chat).
 function M.clear()
-  state.turn = nil
+  state.turn, state.held = nil, nil
   if valid_buf(state.buf) then
     edit(function(buf)
       for _, n in ipairs({ ns, ns_head, ns_detail, ns_hl }) do

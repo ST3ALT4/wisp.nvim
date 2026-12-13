@@ -44,7 +44,7 @@ Then `:checkhealth wisp`, and `:help wisp`.
 | `:Wisp fix the tests` | send a prompt |
 | `:'<,'>Wisp` | attach the selection |
 | `:Wisp model [main\|assistant] [model\|-]` | switch a role's model |
-| `:Wisp assistant thinker\|worker\|-` | how the assistant works |
+| `:Wisp assistant [thinker\|worker\|-]` | how the assistant works |
 | `:Wisp new` · `stop` · `compact` | chat control |
 | `:Wisp config [edit]` · `doctor` | what wisp uses · checks |
 

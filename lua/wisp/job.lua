@@ -359,41 +359,21 @@ function M.stop()
   end
 end
 
---- Run a wisp command and show its output in a float (`config show`, `doctor`).
+--- Run a wisp command (`config show`, `doctor`) and hand its output lines to `cb`.
 ---@param args string[]
----@param title string
-function M.show_output(args, title)
+---@param cb fun(lines: string[], ok: boolean)
+function M.run_output(args, cb)
   local cmd = { config.options.wisp_bin, "--color", "never" }
   vim.list_extend(cmd, args)
-  vim.system(cmd, { text = true }, function(res)
+  local ok, err = pcall(vim.system, cmd, { text = true }, function(res)
     vim.schedule(function()
       local text = (res.stdout or "") .. ((res.stderr or "") ~= "" and ("\n" .. res.stderr) or "")
-      local lines = vim.split(vim.trim(text), "\n", { plain = true })
-      local buf = vim.api.nvim_create_buf(false, true)
-      vim.bo[buf].bufhidden = "wipe"
-      vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-      vim.bo[buf].modifiable = false
-      local width = math.min(vim.o.columns - 4, 110)
-      local height = math.min(#lines, vim.o.lines - 6)
-      local win = vim.api.nvim_open_win(buf, true, {
-        relative = "editor",
-        width = width,
-        height = math.max(1, height),
-        row = math.floor((vim.o.lines - height) / 2) - 1,
-        col = math.floor((vim.o.columns - width) / 2),
-        style = "minimal",
-        border = "rounded",
-        title = " " .. title .. " ",
-        footer = " q close ",
-        footer_pos = "right",
-      })
-      for _, k in ipairs({ "q", "<Esc>" }) do
-        vim.keymap.set("n", k, function()
-          pcall(vim.api.nvim_win_close, win, true)
-        end, { buffer = buf, nowait = true })
-      end
+      cb(vim.split(vim.trim(text), "\n", { plain = true }), res.code == 0)
     end)
   end)
+  if not ok then
+    cb({ tostring(err) }, false)
+  end
 end
 
 return M

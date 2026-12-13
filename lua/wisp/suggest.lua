@@ -13,6 +13,8 @@ local state = {
   sel = 1,
   start = nil, -- 1-based byte column where the replaced text starts
   row = nil, -- 1-based line in the target buffer
+  -- Pick mode (a command's options): { all, on_choice, title, buf, draft }. Typing filters.
+  pick = nil,
 }
 
 local function valid_win(w)
@@ -30,14 +32,20 @@ end
 
 --- Is the suggestion list showing?
 function M.visible()
-  return valid_win(state.win) and #state.items > 0
+  return valid_win(state.win) and (#state.items > 0 or state.pick ~= nil)
 end
 
+--- Close the list. Leaving a pick puts back whatever was in the prompt before it.
 function M.hide()
   if valid_win(state.win) then
     pcall(vim.api.nvim_win_close, state.win, true)
   end
   state.win, state.items, state.sel = nil, {}, 1
+  local p = state.pick
+  state.pick = nil
+  if p and vim.api.nvim_buf_is_valid(p.buf) then
+    vim.api.nvim_buf_set_lines(p.buf, 0, -1, false, p.draft)
+  end
 end
 
 -- Where the float goes: right above the target window, or below it when there is no room
@@ -75,6 +83,10 @@ local function render(title)
       marks[#marks + 1] = { i - 1, #it.word + 3 }
     end
   end
+  if #lines == 0 then
+    lines[1] = " no match"
+    marks[1] = { 0, 1 }
+  end
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
   for _, m in ipairs(marks) do
@@ -97,7 +109,7 @@ local function render(title)
     border = "rounded",
     title = title,
     title_pos = "left",
-    footer = string.format(" %d/%d · ⇥ accept · ↑↓ ", state.sel, #lines),
+    footer = M.footer(),
     footer_pos = "right",
     focusable = false,
     zindex = 250,
@@ -142,14 +154,71 @@ function M.show(target, start, items, title)
   render(title)
 end
 
+function M.footer()
+  local n = #state.items
+  if state.pick then
+    return string.format(" %d/%d · type to filter · ⏎ pick · esc cancel ", n > 0 and state.sel or 0, n)
+  end
+  return string.format(" %d/%d · ⇥ accept · ↑↓ ", state.sel, n)
+end
+
+-- Pick mode -------------------------------------------------------------------------------------
+
+local function filter_pick()
+  local p = state.pick
+  local q = vim.trim(table.concat(vim.api.nvim_buf_get_lines(p.buf, 0, -1, false), " ")):lower()
+  local keep = state.items[state.sel] and state.items[state.sel].word
+  local items = {}
+  for _, it in ipairs(p.all) do
+    if q == "" or (it.word .. " " .. (it.menu or "")):lower():find(q, 1, true) then
+      items[#items + 1] = it
+    end
+  end
+  state.items, state.sel = items, 1
+  for i, it in ipairs(items) do
+    if (keep and it.word == keep) or (not keep and it.current) then
+      state.sel = i
+      break
+    end
+  end
+  render(p.title)
+end
+
+--- Offer a command's options in the list above the panel prompt: type to filter, ⏎ picks,
+--- esc cancels. Items may set `current = true` to start selected.
+---@param items { word: string, menu?: string, current?: boolean }[]
+---@param title string
+---@param on_choice fun(item: table)
+function M.pick(items, title, on_choice)
+  local panel = require("wisp.panel")
+  panel.open({ focus = "insert" })
+  vim.schedule(function()
+    local win = panel.prompt_win()
+    if not win then
+      return
+    end
+    M.hide()
+    vim.api.nvim_set_current_win(win)
+    local buf = vim.api.nvim_win_get_buf(win)
+    local draft = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    state.pick = { all = items, on_choice = on_choice, title = " " .. title .. " ", buf = buf, draft = draft }
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "" })
+    state.target_win, state.start, state.row = win, nil, nil
+    filter_pick()
+    if vim.api.nvim_get_mode().mode:sub(1, 1) ~= "i" then
+      vim.cmd("startinsert")
+    end
+  end)
+end
+
 --- Move the selection by `delta` (wraps).
 function M.move(delta)
-  if not M.visible() then
+  if not M.visible() or #state.items == 0 then
     return
   end
   state.sel = (state.sel - 1 + delta) % #state.items + 1
   local cfg = vim.api.nvim_win_get_config(state.win)
-  cfg.footer = string.format(" %d/%d · ⇥ accept · ↑↓ ", state.sel, #state.items)
+  cfg.footer = M.footer()
   vim.api.nvim_win_set_config(state.win, cfg)
   pcall(vim.api.nvim_win_set_cursor, state.win, { state.sel, 0 })
 end
@@ -160,6 +229,16 @@ function M.accept()
     return
   end
   local item = state.items[state.sel]
+  if state.pick then
+    if item then
+      local on_choice = state.pick.on_choice
+      M.hide()
+      vim.schedule(function()
+        on_choice(item)
+      end)
+    end
+    return
+  end
   local win = state.target_win
   local buf = vim.api.nvim_win_get_buf(win)
   local cursor = vim.api.nvim_win_get_cursor(win)
@@ -206,7 +285,11 @@ function M.attach(buf, refresh)
     group = group,
     buffer = buf,
     callback = function()
-      refresh(buf)
+      if state.pick and state.pick.buf == buf then
+        filter_pick()
+      else
+        refresh(buf)
+      end
     end,
   })
   vim.api.nvim_create_autocmd({ "InsertLeave", "BufLeave", "WinLeave" }, {

@@ -7,8 +7,21 @@ local function job()
   return require("wisp.job")
 end
 
-local function notify(msg)
-  vim.notify("wisp: " .. msg, vim.log.levels.INFO)
+--- A command's result, inline in the chat (the panel opens if it is closed).
+---@param title string e.g. "/model"
+---@param lines string|string[]
+---@param group? string
+local function say(title, lines, group)
+  if type(lines) == "string" then
+    lines = { lines }
+  end
+  require("wisp.panel").open()
+  require("wisp.transcript").command(title, lines, group)
+end
+
+--- Choose from `items` in the list above the prompt.
+local function pick(items, title, on_choice)
+  require("wisp.suggest").pick(items, title, on_choice)
 end
 
 local function role_label(role)
@@ -16,20 +29,20 @@ local function role_label(role)
   return key or "default (init.lua)"
 end
 
+local function set_model(role, key)
+  job().set_role_model(role, key)
+  say("/model " .. role, role .. " → " .. role_label(role), "WispNotice")
+end
+
 --- Pick a model for `role` from the list wisp knows.
 local function pick_model(role)
-  local keys = job().models()
   local current = job().role_model(role)
-  local items = { "- (default from init.lua)" }
-  for _, k in ipairs(keys) do
-    items[#items + 1] = (k == current) and (k .. "  ✓") or k
+  local items = { { word = "-", menu = "default from init.lua", current = current == nil } }
+  for _, k in ipairs(job().models()) do
+    items[#items + 1] = { word = k, menu = k == current and "current" or nil, current = k == current }
   end
-  vim.ui.select(items, { prompt = "wisp " .. role .. " model" }, function(choice, idx)
-    if not choice then
-      return
-    end
-    job().set_role_model(role, idx > 1 and keys[idx - 1] or nil)
-    notify(role .. " → " .. role_label(role))
+  pick(items, role .. " model", function(it)
+    set_model(role, it.word ~= "-" and it.word or nil)
   end)
 end
 
@@ -72,17 +85,13 @@ local COMMANDS = {
     run = function(args)
       local role, key = args[1], args[2]
       if not role then
-        vim.ui.select(ROLES, {
-          prompt = "wisp: switch which role?",
-          format_item = function(r)
-            return string.format("%-9s %s", r, role_label(r))
-          end,
-        }, function(r)
-          if r then
-            pick_model(r)
-          end
+        local items = {}
+        for _, r in ipairs(ROLES) do
+          items[#items + 1] = { word = r, menu = role_label(r) }
+        end
+        return pick(items, "model for which role?", function(it)
+          pick_model(it.word)
         end)
-        return
       end
       if role == "advisor" then
         role = "assistant"
@@ -94,8 +103,7 @@ local COMMANDS = {
       if not key then
         return pick_model(role)
       end
-      job().set_role_model(role, key)
-      notify(role .. " → " .. role_label(role))
+      set_model(role, key ~= "-" and key or nil)
     end,
   },
   {
@@ -105,12 +113,25 @@ local COMMANDS = {
       return { "thinker", "worker", "-" }
     end,
     run = function(args)
-      local w = args[1]
-      if w and w ~= "thinker" and w ~= "worker" and w ~= "-" then
-        return vim.notify("wisp: use thinker, worker, or -", vim.log.levels.WARN)
+      local function set(w)
+        job().set_works_as(w ~= "-" and w or nil)
+        say("/assistant", "assistant works as " .. (job().works_as() or "init.lua's choice"), "WispNotice")
       end
-      job().set_works_as(w)
-      notify("assistant works as " .. (job().works_as() or "init.lua's choice"))
+      local w = args[1]
+      if not w then
+        local cur = job().works_as()
+        return pick({
+          { word = "thinker", menu = "gives advice", current = cur == "thinker" },
+          { word = "worker", menu = "does tasks", current = cur == "worker" },
+          { word = "-", menu = "init.lua's choice", current = cur == nil },
+        }, "assistant works as", function(it)
+          set(it.word)
+        end)
+      end
+      if w ~= "thinker" and w ~= "worker" and w ~= "-" then
+        return say("/assistant " .. w, "use thinker, worker, or -", "WispErr")
+      end
+      set(w)
     end,
   },
   {
@@ -119,7 +140,7 @@ local COMMANDS = {
     run = function()
       job().request_compact()
       require("wisp.panel").refresh()
-      notify("the next turn starts from a summary of this chat")
+      say("/compact", "the next turn starts from a summary of this chat", "WispNotice")
     end,
   },
   {
@@ -137,7 +158,9 @@ local COMMANDS = {
         end
         vim.cmd.edit(vim.fn.fnameescape(path))
       else
-        job().show_output({ "config", "show" }, "wisp config")
+        job().run_output({ "config", "show" }, function(lines, ok)
+          say("/config", lines, not ok and "WispErr" or nil)
+        end)
       end
     end,
   },
@@ -145,14 +168,16 @@ local COMMANDS = {
     name = "doctor",
     desc = "check hardware, backend, and models",
     run = function()
-      job().show_output({ "doctor" }, "wisp doctor")
+      job().run_output({ "doctor" }, function(lines, ok)
+        say("/doctor", lines, not ok and "WispErr" or nil)
+      end)
     end,
   },
   {
     name = "socket",
     desc = "print the IDE socket path",
     run = function()
-      notify("socket " .. tostring(require("wisp.bridge").ensure_server()))
+      say("/socket", tostring(require("wisp.bridge").ensure_server()))
     end,
   },
 }

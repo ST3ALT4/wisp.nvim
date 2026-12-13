@@ -121,9 +121,9 @@ this prompt. Turn it off with `context.auto_attach = false`.
                         back to init.lua's choice. {model} is a model key or
                         a unique part of one (`27b`). `:Wisp model 27b` is
                         `main`.
-:Wisp assistant thinker|worker|-
+:Wisp assistant [thinker|worker|-]
                         How the assistant works in this chat
-                        (|wisp-models|).
+                        (|wisp-models|). Without arguments, pick from a list.
 :Wisp compact           Start the next turn from a summary of the chat.
 :Wisp config [edit]     Show what wisp uses (machine, roles, models), or
                         open wisp's init.lua.
@@ -131,6 +131,12 @@ this prompt. Turn it off with `context.auto_attach = false`.
 :Wisp socket            Print the IDE socket path.
 
 Each one also works in the prompt: `/model main 27b`, `/new`, `/compact`.
+
+Commands stay in the panel. Ones with options (`model`, `assistant` without
+arguments) show them in the list above the prompt: type to filter, `<CR>`
+picks, `<Esc>` cancels (whatever you had in the prompt comes back). Results
+and output (`doctor`, `config`, a model switch) go into the chat as
+`› /command` and the lines under it; during a turn they wait for it to end.
 A prompt that starts with one of these words is a command; write it in the
 prompt box if you mean the text.
 
