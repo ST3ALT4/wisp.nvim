@@ -91,9 +91,10 @@ function M.open()
   local function map(modes, lhs, fn, desc)
     vim.keymap.set(modes, lhs, fn, { buffer = buf, silent = true, nowait = true, desc = "wisp ask: " .. desc })
   end
+  local suggest = require("wisp.suggest")
   map({ "n", "i" }, "<CR>", function()
-    if vim.fn.pumvisible() == 1 then
-      vim.api.nvim_feedkeys(vim.keycode("<C-y>"), "n", false)
+    if suggest.visible() then
+      suggest.accept()
       return
     end
     submit()
@@ -118,12 +119,16 @@ function M.open()
       end
     end,
   })
-  vim.api.nvim_create_autocmd("TextChangedI", {
-    buffer = buf,
-    callback = function()
-      prompt.complete_now(buf)
-    end,
-  })
+  suggest.attach(buf, prompt.complete_now)
+  for lhs, delta in pairs({ ["<Up>"] = -1, ["<Down>"] = 1 }) do
+    map("i", lhs, function()
+      if suggest.visible() then
+        suggest.move(delta)
+      else
+        vim.api.nvim_feedkeys(vim.keycode(lhs), "n", false)
+      end
+    end, "move in suggestions")
+  end
   vim.api.nvim_create_autocmd("WinLeave", {
     buffer = buf,
     once = true,

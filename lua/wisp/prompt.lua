@@ -189,23 +189,29 @@ function M.command_items(typed)
   return items
 end
 
---- `@` / `/` completion for a prompt-like buffer (the panel prompt or the ask float).
+--- `@` / `/` suggestions for a prompt-like buffer (the panel prompt or the ask float), shown in
+--- their own float above the input so they never cover what is being typed (`wisp.suggest`).
 ---@param buf integer
 function M.complete_now(buf)
+  local suggest = require("wisp.suggest")
   if vim.api.nvim_get_current_buf() ~= buf then
+    suggest.hide()
     return
   end
-  local cursor = vim.api.nvim_win_get_cursor(0)
+  local win = vim.api.nvim_get_current_win()
+  local cursor = vim.api.nvim_win_get_cursor(win)
   local line = vim.api.nvim_get_current_line():sub(1, cursor[2])
   local at_start, typed = line:match("()@([^%s@]*)$")
   if at_start and (at_start == 1 or line:sub(at_start - 1, at_start - 1):match("[%s%(%[]")) then
-    vim.fn.complete(at_start, M.mention_items(typed))
+    suggest.show(win, at_start, M.mention_items(typed), " @ context ")
     return
   end
   local cmd = line:match("^/(%w*)$")
   if cmd and cursor[1] == 1 then
-    vim.fn.complete(1, M.command_items(cmd))
+    suggest.show(win, 1, M.command_items(cmd), " / commands ")
+    return
   end
+  suggest.hide()
 end
 
 -- History and sending ---------------------------------------------------------------------------
@@ -292,9 +298,10 @@ function M.buf()
   local function map(modes, lhs, fn, desc)
     vim.keymap.set(modes, lhs, fn, { buffer = buf, silent = true, nowait = true, desc = "wisp: " .. desc })
   end
+  local suggest = require("wisp.suggest")
   map({ "n", "i" }, "<CR>", function()
-    if vim.fn.pumvisible() == 1 then
-      vim.api.nvim_feedkeys(vim.keycode("<C-y>"), "n", false)
+    if suggest.visible() then
+      suggest.accept()
       return
     end
     vim.cmd("stopinsert")
@@ -308,14 +315,18 @@ function M.buf()
   end, "new line")
   map({ "n", "i" }, "<Up>", function()
     local row = vim.api.nvim_win_get_cursor(0)[1]
-    if vim.fn.pumvisible() == 1 or row > 1 or not browse(-1) then
+    if suggest.visible() then
+      suggest.move(-1)
+    elseif row > 1 or not browse(-1) then
       vim.api.nvim_feedkeys(vim.keycode("<Up>"), "n", false)
     end
   end, "previous prompt")
   map({ "n", "i" }, "<Down>", function()
     local row = vim.api.nvim_win_get_cursor(0)[1]
     local last = vim.api.nvim_buf_line_count(buf)
-    if vim.fn.pumvisible() == 1 or row < last or not browse(1) then
+    if suggest.visible() then
+      suggest.move(1)
+    elseif row < last or not browse(1) then
       vim.api.nvim_feedkeys(vim.keycode("<Down>"), "n", false)
     end
   end, "next prompt")
@@ -327,12 +338,7 @@ function M.buf()
     require("wisp.panel").close()
   end, "hide panel")
 
-  vim.api.nvim_create_autocmd("TextChangedI", {
-    buffer = buf,
-    callback = function()
-      M.complete_now(buf)
-    end,
-  })
+  suggest.attach(buf, M.complete_now)
   return buf
 end
 

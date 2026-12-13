@@ -70,8 +70,8 @@ server lines (inside the fold).
 ==============================================================================
 4. THE PROMPT                                                    *wisp-prompt*
 
-  `<CR>`              Send (insert and normal mode). With the completion
-                    menu open, accept the item instead.
+  `<CR>`              Send (insert and normal mode). With suggestions open,
+                    accept the selected one instead.
   `<C-j>` `<S-CR>`      New line.
   `<Up>` `<Down>`       Earlier prompts (on the first / last line).
   `<C-c>`             Stop the turn.
@@ -84,6 +84,10 @@ Typing `@` completes:
   `@diagnostics`      Its diagnostics, as text.
 
 Typing `/` at the start completes the commands of |:Wisp|.
+
+Suggestions show in their own list docked above the prompt (below the ask
+float), so they never cover what you type: `<Up>` `<Down>` (or `<C-p>` `<C-n>`)
+pick, `<Tab>` or `<CR>` accepts, `<C-e>` closes.
 
 Context chips: `:'<,'>Wisp` attaches the selected lines; the prompt winbar
 shows them (`ctx: parse.rs:10-20`). They go with the next prompt.
