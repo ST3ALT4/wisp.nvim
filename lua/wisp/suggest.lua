@@ -173,6 +173,17 @@ end
 ---@param buf integer
 ---@param refresh fun(buf: integer)
 function M.attach(buf, refresh)
+  -- This list is the only completion here: keep completion plugins (blink.cmp's path source
+  -- fires on `/`, nvim-cmp, mini.completion) and Neovim's own autocomplete out of the way.
+  vim.b[buf].completion = false -- blink.cmp and others honour this
+  vim.b[buf].minicompletion_disable = true
+  vim.bo[buf].autocomplete = false
+  local ok, cmp = pcall(require, "cmp")
+  if ok and type(cmp.setup) == "table" and cmp.setup.buffer then
+    vim.api.nvim_buf_call(buf, function()
+      pcall(cmp.setup.buffer, { enabled = false })
+    end)
+  end
   local function map(lhs, fn, fallback)
     vim.keymap.set("i", lhs, function()
       if M.visible() then

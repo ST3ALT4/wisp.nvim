@@ -87,7 +87,9 @@ Typing `/` at the start completes the commands of |:Wisp|.
 
 Suggestions show in their own list docked above the prompt (below the ask
 float), so they never cover what you type: `<Up>` `<Down>` (or `<C-p>` `<C-n>`)
-pick, `<Tab>` or `<CR>` accepts, `<C-e>` closes.
+pick, `<Tab>` or `<CR>` accepts, `<C-e>` closes. Completion plugins
+(blink.cmp, nvim-cmp, mini.completion) are turned off in the prompt
+(`vim.b.completion = false`) so they don't open their own menu on top.
 
 Context chips: `:'<,'>Wisp` attaches the selected lines; the prompt winbar
 shows them (`ctx: parse.rs:10-20`). They go with the next prompt.
